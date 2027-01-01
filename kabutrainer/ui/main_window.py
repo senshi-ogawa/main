@@ -220,6 +220,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.splitDockWidget(self.info_dock, self.ribbon_dock, QtCore.Qt.Orientation.Vertical)
 
     def _default_sizes(self) -> None:
+        self.resizeDocks([self.dock, self.practice_dock], [200, 520], QtCore.Qt.Orientation.Vertical)
         self.resizeDocks([self.info_dock, self.ribbon_dock],
                          [d.widget().sizeHint().height() for d in (self.info_dock, self.ribbon_dock)],
                          QtCore.Qt.Orientation.Vertical)
@@ -722,6 +723,7 @@ class MainWindow(QtWidgets.QMainWindow):
         data = ChartData.from_bars(self.store.bars(symbol.symbol, end=cutoff))
         self.chart.set_shapes(self.shape_book.get(symbol.symbol))
         self.chart.set_notes(*self.practice.notes(symbol), self.practice.memo_mode)
+        self.chart.level = self.practice.break_even(symbol)
         self.title.setText("  ".join(
             t for t in (symbol.code, symbol.name, symbol.market, symbol.sector) if t))
         if data:

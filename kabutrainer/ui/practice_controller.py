@@ -10,8 +10,11 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import List, Optional
 
+import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from .. import indicators as ind
+from .. import position as ps
 from .. import practice as pr
 from .. import rules as rl
 from ..data.store import Symbol
@@ -254,11 +257,42 @@ class PracticeController(QtCore.QObject):
         self.window.action_box.order.setText(f"{when}\n{text}" if when else f"次の日：{text}")
         self.window.action_box.adjustSize()
         self._show_rule_check()
+        self._show_position()
         warning = self._order_warning()
         if warning:
             self._warn_near_order(*warning)
         else:
             self.balloon.dismiss()
+
+    # --- 建玉と助言 ---
+
+    def _view(self) -> ps.View:
+        s = self.session
+        price, rate = (s.final_price, s.final_rate) if s.ended else self.latest_price()
+        return ps.read(s, price, rate, self.costs)
+
+    def break_even(self, symbol: Symbol) -> Optional[float]:
+        """チャートに線で出す、全体の損益がゼロになる株価。"""
+        return self._view().break_even if self.active and symbol.symbol == self.session.symbol else None
+
+    def _show_position(self) -> None:
+        s = self.session
+        if s is None:
+            return
+        view, after, note = self._view(), None, ""
+        if s.ended:
+            view.advice = ["この練習は終わっています。"]
+        else:
+            order = self.order_side * self.panel.quantity.value()
+            if order and not self._order_warning():
+                after = ps.preview(s, order, self.order_mode, self.order_lots, *self.latest_price(), self.costs)
+            bars = self.store.bars(s.symbol, end=s.current_date)[-25:]
+            close = np.array([b.close for b in bars])
+            facts = [f"{n}日線より{'上' if close[-1] > line else '下' if close[-1] < line else '同じ'}"
+                     for n in (5, 25) if len(close) >= n for line in [ind.sma(close, n)[-1]]]
+            if facts:
+                note = f"参考：今日の終値は、{'、'.join(facts)}です。"
+        self.panel.position.setText(ps.to_html(s, view, after, note))
 
     def _fill_time(self) -> str:
         """注文が約定する時。日付だけを見せ、先の株価は見せない。"""
@@ -392,29 +426,27 @@ class PracticeController(QtCore.QObject):
             p.rule_label.clear()
             p.summary.setText("始めたい日のローソク足を右クリックして「ここを練習開始日とする」を選んでください。")
             p.order_label.clear()
+            p.position.setText("練習を始めると、買いと売りの建玉の状態と助言がここに出ます。")
             self.window.show_account("―", "―", "―")
             self.window.action_box.show_gain(None)
+            self.window.chart.set_level(None)
             return
         a = s.account(self.costs)
         bars = self.store.bars(s.symbol, end=s.current_date)
         price = s.final_price if s.ended else bars[-1].close
         rate = s.final_rate if s.ended else self.rate(bars[-1].date)
         profit = s.profit(price, rate, self.costs)
-        held = "なし"
-        if a.lots:
-            held = "<br>".join(
-                f"{label} {a.side(sign)[0]:,}（取得 {a.side(sign)[1]:,.5g}、"
-                f"含み損益 {a.unrealized(price, rate, s.fx, sign):+,.0f}円）"
-                for sign, label in ((1, "買い"), (-1, "売り建て")) if a.side(sign)[0])
         head = f"{s.code} {s.name}：" + (f"{s.ended} に終了しました" if s.ended else "練習中")
         p.summary.setText(
-            f"<b>{head}</b><br>保有：{held}<br>損益：<b>{profit:+,.0f}円</b>"
+            f"<b>{head}</b><br>損益：<b>{profit:+,.0f}円</b>"
             f"（実現 {a.realized:+,.0f}、手数料 {a.fees:,.0f}、税金 {a.tax:,.0f}）")
         self.window.show_account(s.current.replace("-", "/"), f"{a.cash:,.0f}円",
                                  f"{a.equity(price, rate, s.fx):,.0f}円")
         cost = sum(abs(qty) * price * lot_rate for _date, qty, price, lot_rate in a.lots)
         gain = a.unrealized(price, rate, s.fx)
         self.window.action_box.show_gain(gain if a.lots else None, gain / cost if cost else 0.0)
+        if self.window.current is not None:
+            self.window.chart.set_level(self.break_even(self.window.current))
         judged = self._judge() if self.rule_mode != "非表示" else {}
         p.history.setColumnHidden(4, not judged)
         for d in reversed(s.days):

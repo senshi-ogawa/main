@@ -1,4 +1,4 @@
-"""練習パネル（右下）。数量、買い・売り・何もしない、理由メモ、保有と損益、売買の履歴。"""
+"""練習パネル（右下）。数量、買い・売り・何もしない、理由メモ、建玉と助言、売買の履歴。"""
 from __future__ import annotations
 
 from PySide6 import QtCore, QtWidgets
@@ -36,6 +36,23 @@ class PracticePanel(QtWidgets.QWidget):
         for col, width in enumerate((68, 74, 40, 58, 72)):
             self.history.setColumnWidth(col, width)
 
+        self.position = QtWidgets.QLabel()
+        self.position.setTextFormat(QtCore.Qt.TextFormat.RichText)
+        self.position.setWordWrap(True)
+        self.position.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop)
+        self.position.setContentsMargins(6, 6, 6, 6)
+        self.position.setStyleSheet("background:white; color:#222;")
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        scroll.setWidget(self.position)
+        self.tabs = QtWidgets.QTabWidget()
+        self.tabs.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)  # 矢印キーは次の日へ進むのに使う
+        self.tabs.tabBar().setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        self.tabs.addTab(scroll, "建玉と助言")
+        self.tabs.addTab(self.history, "売買の履歴")
+
         choose = QtWidgets.QHBoxLayout()
         for b in (self.buy, self.sell, self.nothing):
             choose.addWidget(b)
@@ -54,4 +71,4 @@ class PracticePanel(QtWidgets.QWidget):
         layout.addWidget(self.rule_label)
         layout.addWidget(self.memo)
         layout.addLayout(bottom)
-        layout.addWidget(self.history, 1)
+        layout.addWidget(self.tabs, 1)

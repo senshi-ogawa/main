@@ -34,6 +34,7 @@ MIN_BARS = 15            # ホイールで拡大できる下限
 RIGHT_SPACE = 3          # 最新の足の右に空ける本数
 SELECTION_COLOR = "#f2c14e"
 SELECTION_ALPHA = 55
+LEVEL_COLOR = "#b06a00"    # 損益がゼロになる株価
 HINT_COLOR = "#ff0a78"     # 分析で見つけた形
 HINT_GLOW = "#ffe600"      # その下に敷く明るい帯
 PIN_COLOR = "#333333"     # クリックした日に残る縦の線
@@ -258,6 +259,8 @@ class ChartView(QtWidgets.QWidget):
         self.selection: Optional[tuple] = None  # 選択中の足の番号 (最初, 最後)
         self.selection_color = SELECTION_COLOR
         self.selection_label: Optional[QtWidgets.QLabel] = None
+        self.level: Optional[float] = None  # 練習で全体の損益がゼロになる株価
+        self.level_line: Optional[pg.InfiniteLine] = None
         self.hints: list = []  # 分析の結果を示す線
         self.shapes: List[dr.Shape] = []     # 表示中の銘柄の図形
         self.selected: Optional[dr.Shape] = None
@@ -316,6 +319,7 @@ class ChartView(QtWidgets.QWidget):
             box.clicked.connect(lambda at, main=n == 0: self._clicked(main, at))
             box.menu_asked.connect(self._menu_asked)
         self.selection = None
+        self.level_line = None
         self.hints = []
         self._drag = self.draft = self._hover = None
         self._layer = ShapeLayer(self, self.panes[0].plot.getViewBox())
@@ -377,8 +381,27 @@ class ChartView(QtWidgets.QWidget):
         else:
             self.show_bars(INITIAL_BARS)
         self._draw_notes()
+        self._draw_level()
         self._draw_shapes()
         self._show_pin()
+
+    def set_level(self, price: Optional[float]) -> None:
+        self.level = price
+        self._draw_level()
+
+    def _draw_level(self) -> None:
+        """全体の損益がゼロになる株価の横線。縦軸の範囲は変えない。"""
+        if self.level_line is not None:
+            self.price.removeItem(self.level_line)
+            self.level_line = None
+        if self.level is None or self.data is None:
+            return
+        pen = pg.mkPen(LEVEL_COLOR, width=2, style=QtCore.Qt.PenStyle.DashLine)
+        self.level_line = pg.InfiniteLine(
+            self.level, angle=0, movable=False, pen=pen, label=f"損益ゼロ {self.level:,.{self.decimals}f}",
+            labelOpts={"position": 0.98, "color": "w", "fill": pg.mkBrush(LEVEL_COLOR), "anchors": [(1, 1), (1, 0)]})
+        self.level_line.setZValue(3)
+        self.price.addItem(self.level_line, ignoreBounds=True)
 
     def set_notes(self, marks: list, memos: list, mode: str) -> None:
         """売買の印 (日付, +1/-1) と理由メモ (日付, 文章)。次の set_data から表示する。"""
