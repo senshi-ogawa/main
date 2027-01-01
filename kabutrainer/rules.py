@@ -47,6 +47,12 @@ OPS = {"gt": "より大きい", "ge": "以上", "lt": "より小さい", "le": "
 THEMES = ["エントリー", "損切り", "利益確定", "資金管理", "心構え", "その他"]
 
 
+# 手法の型の6段階。4 と 6 は、持っている分を全部
+STEPS = ("買う", "売りで守る", "売りを主に", "買い戻す", "買い増す", "全部売る")
+ALL_STEPS = (4, 6)
+METHOD_OPERANDS = {**OPERANDS, "total": ("全体の損益（円）", "", 0)}
+
+
 def _new_id() -> str:
     return uuid.uuid4().hex
 
@@ -71,7 +77,7 @@ class Rule:
 
 
 def _name(key: str, n: float) -> str:
-    label, unit, _ = OPERANDS[key]
+    label, unit, _ = METHOD_OPERANDS[key]
     if key == "number":
         return f"{n:g}"
     return f"{label} {n:g}日" if unit else label
@@ -86,10 +92,92 @@ class Note:
 
 
 @dataclass
+class Signal:
+    """手法の段階に進む合図。"""
+
+    left: str = "close"
+    left_n: float = 0
+    op: str = "gt"
+    right: str = "sma"
+    right_n: float = 5
+
+    @property
+    def text(self) -> str:
+        return f"{_name(self.left, self.left_n)} が {_name(self.right, self.right_n)} {OPS[self.op]}"
+
+
+@dataclass
+class Step:
+    signal: Optional[Signal] = None     # None は自分で判断する
+    units: int = 1                      # 単元の数。全部を動かす段階では使わない
+    note: str = ""
+
+
+@dataclass
+class Method:
+    """手法の型。steps は STEPS と同じ並び。"""
+
+    name: str
+    idea: str = ""
+    steps: List[Step] = field(default_factory=lambda: [Step() for _ in STEPS])
+    max_units: int = 3                  # 買いを持つ上限 (単元)
+    stop_loss: float = 10               # 全体の損が入金額の何%でやめるか。0 は決めない
+    id: str = field(default_factory=_new_id)
+
+    @property
+    def stop_text(self) -> str:
+        return f"全体の損が入金額の{self.stop_loss:g}%以上"
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Method":
+        steps = [Step(Signal(**s["signal"]) if s["signal"] else None, int(s["units"]), str(s["note"]))
+                 for s in data["steps"]]
+        if len(steps) != len(STEPS) or any(
+                s.signal and (s.signal.left not in METHOD_OPERANDS or s.signal.right not in METHOD_OPERANDS
+                              or s.signal.op not in OPS) for s in steps):
+            raise ValueError("手法の型の形式が違います。")
+        return cls(**{**data, "steps": steps})
+
+    def as_text(self) -> str:
+        """AIにも読める文章。"""
+        lines = [f"手法の名前: {self.name}"]
+        if self.idea:
+            lines.append(f"考え方: {self.idea}")
+        for n, (name, step) in enumerate(zip(STEPS, self.steps), 1):
+            size = "売りを全部" if n == 4 else "買いを全部" if n == 6 else f"{step.units}単元"
+            when = f"{step.signal.text} とき" if step.signal else "自分で判断"
+            lines.append(f"{n}. {name}（{size}）: {when}" + (f"。{step.note}" if step.note else ""))
+        lines.append(f"買いを持つのは最大{self.max_units}単元まで")
+        lines.append(f"やめる条件: {self.stop_text if self.stop_loss else '決めていない'}")
+        return "\n".join(lines)
+
+
+def sample_method() -> Method:
+    """最初から入っている例。id は固定で、読み込みで重ならないようにする。"""
+    close_above = lambda n: Signal("close", 0, "gt", "sma", n)
+    return Method(
+        "買いの損を売りで取り戻す（例）",
+        "買った後に下がったら、買いを持ったまま売りを建てて守る。下げている間は売りを主にし、"
+        "上がり始めたら売りを買い戻して買い増す。全体の損益がプラスになったら全部売る。",
+        [Step(None, 1, "少ない数で試す"),
+         Step(Signal("loss", 0, "ge", "number", 3), 1, "買いと同じ数で、損を固定する"),
+         Step(Signal("close", 0, "lt", "sma", 5), 1, "反発すると損が増えるので、増やしすぎない"),
+         Step(close_above(5), 1, "底を当てようとせず、合図を待つ"),
+         Step(close_above(5), 1, "上がり始めてから足す"),
+         Step(Signal("total", 0, "gt", "number", 0), 1, "欲張らずに、全体の利益で終える")],
+        id="sample1")
+
+
+@dataclass
 class Rulebook:
     text: str = ""                                   # 自由記述のルール
     rules: List[Rule] = field(default_factory=list)  # 条件式のルール
     notes: List[Note] = field(default_factory=list)  # コツ帳
+    methods: List[Method] = field(default_factory=lambda: [sample_method()])  # 手法の型
+    method: str = "sample1"                          # 次の練習で使う型の id。空なら使わない
+
+    def find_method(self, key: str) -> Optional[Method]:
+        return next((m for m in self.methods if m.id == key), None)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -100,11 +188,15 @@ class Rulebook:
         if any(r.kind not in KINDS or r.left not in OPERANDS or r.right not in OPERANDS
                or r.op not in OPS for r in rules):
             raise ValueError("取引ルールの形式が違います。")
-        return cls(str(data.get("text", "")), rules, [Note(**n) for n in data.get("notes", [])])
+        book = cls(str(data.get("text", "")), rules, [Note(**n) for n in data.get("notes", [])])
+        if "methods" in data:  # 前の版のファイルにはない
+            book.methods = [Method.from_dict(m) for m in data["methods"]]
+            book.method = str(data.get("method", ""))
+        return book
 
     def merge(self, other: "Rulebook") -> None:
-        """読み込んだファイルのうち、まだ無いルールとコツだけを足す。"""
-        for mine, theirs in ((self.rules, other.rules), (self.notes, other.notes)):
+        """読み込んだファイルのうち、まだ無いルール、コツ、手法だけを足す。"""
+        for mine, theirs in ((self.rules, other.rules), (self.notes, other.notes), (self.methods, other.methods)):
             have = {x.id for x in mine}
             mine.extend(x for x in theirs if x.id not in have)
         if not self.text.strip():
@@ -173,7 +265,7 @@ class Series:
         return ind.stochastics(d.high, d.low, d.close, p, 3, 3)[0 if key == "stoch_k" else 1]
 
 
-def _condition(rule: Rule, series: Series, i: int, qty: int, avg: float) -> Optional[bool]:
+def condition(rule: Rule, series: Series, i: int, qty: int, avg: float) -> Optional[bool]:
     """i 日目の終値時点で条件が成り立つか。計算できなければ None。"""
 
     def value(key: str, n: float, at: int) -> float:
@@ -219,7 +311,7 @@ def violations(rules: Sequence[Rule], series: Series, i: int, order: int,
             qty, avg = -short[0], short[1]
         else:  # 含み損益は、買いがあれば買い、なければ売り建てで見る
             qty, avg = long if long[0] else (-short[0], short[1])
-        met = _condition(rule, series, i, qty, avg)
+        met = condition(rule, series, i, qty, avg)
         if met is None:
             continue
         broken = {

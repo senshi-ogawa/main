@@ -195,6 +195,7 @@ class MainWindow(QtWidgets.QMainWindow):
                      lambda: self.dock.setVisible(not self.dock.isVisible()))
         r.add_button(page, "配置を初期状態に戻す", self.reset_layout)
         page = r.add_page("ノート")
+        r.add_button(page, "手法の型", practice.edit_methods)
         r.add_button(page, "取引ルール", practice.edit_rules)
         r.add_button(page, "取引のコツ帳", practice.edit_notes)
         page = r.add_page("設定")
