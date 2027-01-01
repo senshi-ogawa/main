@@ -49,14 +49,34 @@ Name: "{group}\アンインストール"; Filename: "{uninstallexe}"
 Name: "{userdesktop}\{#AppTitle}"; Filename: "{app}\KabuTrainer.exe"
 
 [Run]
-Filename: "{app}\KabuTrainer.exe"; Flags: nowait skipifsilent
+Filename: "{app}\KabuTrainer.exe"; Flags: nowait; Check: OpenAfter
 
 [Code]
-procedure CurPageChanged(CurPageID: Integer);
+{ Inno Setup は、尋ねることがなくても「準備完了」の画面を出す。ダブルクリックだけで進むように、
+  進み具合だけを出す /SILENT で自分を起動し直す。/OPEN は、終わったらアプリを開く印 }
+function HasParam(Name: String): Boolean;
+var
+  N: Integer;
 begin
-  { 尋ねることがなくても「準備完了」の画面だけは出るので、代わりに「インストール」を押す }
-  if (CurPageID = wpReady) and not WizardSilent then
-    WizardForm.NextButton.OnClick(WizardForm.NextButton);
+  Result := False;
+  for N := 1 to ParamCount do
+    if CompareText(ParamStr(N), Name) = 0 then
+      Result := True;
+end;
+
+function OpenAfter: Boolean;
+begin
+  Result := HasParam('/OPEN');
+end;
+
+function InitializeSetup: Boolean;
+var
+  Code: Integer;
+begin
+  Result := True;
+  if not WizardSilent then
+    if ShellExec('', ExpandConstant('{srcexe}'), '/SILENT /OPEN', '', SW_SHOWNORMAL, ewNoWait, Code) then
+      Result := False;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
