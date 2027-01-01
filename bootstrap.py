@@ -47,12 +47,21 @@ def pull_latest() -> None:
         print("最新版を取り込めませんでした。今の版のまま起動します。", flush=True)
 
 
+def venv_works() -> bool:
+    """元の Python を入れ替えたり消したりすると、作ってある環境は動かなくなる。"""
+    try:
+        return subprocess.run([str(venv_python()), "-c", "import sys"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except OSError:
+        return False
+
+
 def ensure_venv() -> None:
     py = venv_python()
-    if not py.exists():
+    if not venv_works():
         STAMP.unlink(missing_ok=True)  # 環境を作り直すときは部品も入れ直す
         print("初回の準備をしています（数分かかります）…", flush=True)
-        subprocess.run([sys.executable, "-m", "venv", str(VENV)], check=True)
+        subprocess.run([sys.executable, "-m", "venv", "--clear", str(VENV)], check=True)
     want = hashlib.sha256(REQUIREMENTS.read_bytes()).hexdigest()
     have = STAMP.read_text().strip() if STAMP.exists() else ""
     if want != have:
@@ -70,10 +79,14 @@ def main() -> int:
     pull_latest()
     try:
         ensure_venv()
-    except subprocess.CalledProcessError:
+    except (subprocess.CalledProcessError, OSError) as e:
         print("準備に失敗しました。インターネット接続を確認して、もう一度起動してください。")
+        print(f"（くわしい内容: {e}）")
         return 1
-    return subprocess.run([str(venv_python()), "-m", "kabutrainer", *sys.argv[1:]], cwd=ROOT).returncode
+    code = subprocess.run([str(venv_python()), "-m", "kabutrainer", *sys.argv[1:]], cwd=ROOT).returncode
+    if code:
+        print("アプリが途中で止まりました。上に出ている文章を、そのままコピーして相談してください。")
+    return code
 
 
 if __name__ == "__main__":

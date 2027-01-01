@@ -1,21 +1,26 @@
 """「分析」の結果。選んだ項目の根拠を、チャートに線で示す。"""
 from __future__ import annotations
 
+from typing import Optional
+
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..analysis import DOWN, MATCH, NOTE, UP, Result, as_text, summary
+from ..pattern_stats import PatternStats
 
 ROLE = QtCore.Qt.ItemDataRole.UserRole
 ARROWS = {UP: ("↑ 上向き", "#d6303a"), DOWN: ("↓ 下向き", "#1f6fc4")}
 
 
 class AnalysisDialog(QtWidgets.QDialog):
-    def __init__(self, result: Result, title: str, chart, parent=None) -> None:
+    def __init__(self, result: Result, title: str, chart, parent=None,
+                 stats: Optional[PatternStats] = None) -> None:
         super().__init__(parent)
+        self.stats = stats
         self.result_data, self.title, self.chart = result, title, chart
         self.dates = chart.data.dates
         self.setWindowTitle("選んだ範囲の分析")
-        self.resize(460, 660)
+        self.resize(540, 700)
         first, last = result.first, result.last
         head = QtWidgets.QLabel(
             f"<b>{title}</b><br>{self.dates[first]:%Y/%m/%d} 〜 {self.dates[last]:%Y/%m/%d}"
@@ -23,12 +28,14 @@ class AnalysisDialog(QtWidgets.QDialog):
         head.setWordWrap(True)
 
         self.tree = QtWidgets.QTreeWidget()
-        self.tree.setHeaderLabels(["手法", "近さ", "一般的な見方"])
+        self.tree.setHeaderLabels(["手法", "近さ", "一般的な見方", "過去の成績"])
         header = self.tree.header()
         header.setStretchLastSection(False)
         header.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
         header.resizeSection(1, 62)
         header.resizeSection(2, 92)
+        header.resizeSection(3, 92)
+        self.tree.headerItem().setToolTip(3, "20日後に見方どおりに動いた割合（かっこ内はいつもの割合）")
         groups = {}
         firsts = []
         for n, f in enumerate(result.findings):
@@ -40,7 +47,7 @@ class AnalysisDialog(QtWidgets.QDialog):
                 group.setFont(0, font)
                 self.tree.addTopLevelItem(group)
             arrow, color = ARROWS.get(f.direction, ("― 中立", "#555555"))
-            item = QtWidgets.QTreeWidgetItem([f.name, f"{f.score}%", arrow])
+            item = QtWidgets.QTreeWidgetItem([f.name, f"{f.score}%", arrow, self._record(f)])
             item.setData(0, ROLE, n)
             item.setToolTip(0, f.name)
             item.setForeground(2, QtGui.QBrush(QtGui.QColor(color)))
@@ -53,10 +60,10 @@ class AnalysisDialog(QtWidgets.QDialog):
         self.tree.expandAll()
         self.detail = QtWidgets.QLabel()
         self.detail.setWordWrap(True)
-        self.detail.setMinimumHeight(130)
+        self.detail.setMinimumHeight(170)
         self.detail.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop)
         self.detail.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
-        note = QtWidgets.QLabel("<br>".join(result.notes + [NOTE]))
+        note = QtWidgets.QLabel("<br>".join(result.notes + ([stats.note] if stats else []) + [NOTE]))
         note.setWordWrap(True)
         note.setStyleSheet("color:#666; font-size:11px;")
         self.copy = QtWidgets.QPushButton("結果をコピー")
@@ -78,17 +85,23 @@ class AnalysisDialog(QtWidgets.QDialog):
         if firsts:
             self.tree.setCurrentItem(firsts[0])
 
+    def _record(self, finding) -> str:
+        s = self.stats.get(finding) if self.stats else None
+        d = finding.direction
+        return f"{s.hit(d):.0%}（{s.base(d):.0%}）" if s and d else "―"
+
     def _show(self, item) -> None:
         n = item.data(0, ROLE) if item else None
         if n is None:
             return
         f = self.result_data.findings[n]
         self.detail.setText(f"<b>{f.name}</b>（{f.grade}、近さ {f.score}%）<br>{f.reading}"
-                            f"<br><b>確かめる点：</b>{f.check}")
+                            f"<br><b>確かめる点：</b>{f.check}"
+                            + (f"<br>{self.stats.sentence(f)}" if self.stats else ""))
         self.chart.show_hint(f.points, f.lines)
 
     def text(self) -> str:
-        return as_text(self.result_data, self.title, self.dates)
+        return as_text(self.result_data, self.title, self.dates, self.stats)
 
     def _copy(self) -> None:
         QtWidgets.QApplication.clipboard().setText(self.text())

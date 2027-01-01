@@ -10,12 +10,15 @@ from typing import List, Optional
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import __version__
+from .. import drawings as dr
 from .. import indicators as ind
 from ..analysis import analyze
 from ..chart_data import PERIODS, ChartData, price_decimals, search_symbols
 from ..data.fetch import JST
 from ..data.store import PriceStore, Symbol
+from ..pattern_stats import PatternStats
 from .chart import ChartView
+from .flow import BarDock, FlowBox
 from .help_text import HELP
 from .action_box import ActionBox
 from .analysis_dialog import AnalysisDialog
@@ -24,6 +27,7 @@ from .practice_controller import PracticeController
 from .ribbon import Ribbon
 from .symbol_list import SymbolModel
 
+LAYOUT_VERSION = 2  # ボックスの作りを変えたら上げる (前の配置は読まずに初期配置にする)
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -48,6 +52,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._stopping = False
         self._last_line = ""
         self.indicator_file = db.parent / "indicators.json"
+        self.shape_book = dr.ShapeBook(db.parent / "drawings.json")
+        self.stats = PatternStats.load(db.parent)
         self.settings = QtCore.QSettings(str(db.parent / "window.ini"),
                                          QtCore.QSettings.Format.IniFormat)
 
@@ -59,18 +65,20 @@ class MainWindow(QtWidgets.QMainWindow):
         self.practice = PracticeController(self)
         self._build_action_box()
         self.analysis: Optional[AnalysisDialog] = None
-        self._build_top()
+        self._build_drawing()
         self._build_center()
+        self._build_top()
         self._build_symbol_dock()
         self._build_practice_dock()
         self.status = QtWidgets.QLabel()
         self.statusBar().addWidget(self.status, 1)
 
-        self._default_layout = self.saveState()
+        self._default_sizes()
+        self._default_layout = self.saveState(LAYOUT_VERSION)
         saved = self.settings.value("state")
         if saved is not None:
             self.restoreGeometry(self.settings.value("geometry"))
-            self.restoreState(saved)
+            self.restoreState(saved, LAYOUT_VERSION)
         self.current = self.practice.symbol()  # 前回の練習の続き
         self.reload()
         (self.chart if self.practice.session else self.search).setFocus()
@@ -78,10 +86,8 @@ class MainWindow(QtWidgets.QMainWindow):
     # --- 画面の組み立て ---
 
     def _build_top(self) -> None:
-        bar = QtWidgets.QFrame()
-        bar.setFrameShape(QtWidgets.QFrame.Shape.StyledPanel)
-        row = QtWidgets.QHBoxLayout(bar)
-        row.setContentsMargins(10, 4, 10, 4)
+        bar = FlowBox(gap=12)
+        row = bar.flow
         self.title = QtWidgets.QLabel()
         font = self.title.font()
         font.setPointSizeF(font.pointSizeF() * 1.4)
@@ -89,7 +95,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.title.setFont(font)
         self.title.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         row.addWidget(self.title)
-        row.addStretch(1)
+        row.right_from = 1  # 題名は左、残りは右に寄せる
         self.date_edit = QtWidgets.QDateEdit(QtCore.QDate.currentDate().addYears(-1))
         self.date_edit.setCalendarPopup(True)
         self.date_edit.setDisplayFormat("yyyy/MM/dd")
@@ -102,7 +108,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.practice_labels = []
         for name in ("練習日", "現金", "総資産"):
             label = QtWidgets.QLabel(f"{name}：―")
-            row.addSpacing(18)
             row.addWidget(label)
             self.practice_labels.append(label)
 
@@ -123,8 +128,23 @@ class MainWindow(QtWidgets.QMainWindow):
                 ("取引を終了", practice.ask_end), ("取引の一覧", practice.choose_session)):
             r.add_button(page, text, action)
         page = r.add_page("描画")
-        for text in ("選択", "直線", "水平線", "矩形", "色", "太さ", "削除", "全消去"):
-            r.add_button(page, text, later="ステップ4")
+        self.tool_buttons = {}
+        for tool, text in {"": "選択", **dr.KINDS}.items():
+            button = r.add_button(page, text, lambda t=tool: self.chart.set_tool(t))
+            button.setCheckable(True)
+            self.tool_buttons[tool] = button
+        self.color_button = r.add_button(page, "色", self._pick_shape_color)
+        self.color_button.setToolButtonStyle(QtCore.Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.width_button = r.add_button(page, "太さ", lambda: None)
+        menu = QtWidgets.QMenu(self.width_button)
+        for w in dr.WIDTHS:
+            menu.addAction(f"{w:.0f}", lambda w=w: self.set_shape_width(w))
+        self.width_button.setMenu(menu)
+        self.width_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
+        r.add_button(page, "削除", self.delete_shape)
+        r.add_button(page, "全消去", self.ask_clear_shapes)
+        self._show_tool(self.chart.tool)
+        self._show_shape_style()
         page = r.add_page("指標")
         for text, place in (("重ねる指標を追加", ind.OVERLAY), ("サブ枠を追加", ind.PANE)):
             button = r.add_button(page, text, lambda: None)
@@ -136,6 +156,7 @@ class MainWindow(QtWidgets.QMainWindow):
             button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
         r.add_button(page, "設定・削除", self._edit_indicators)
         r.add_button(page, "初期値に戻す", lambda: self.set_indicators(ind.defaults()))
+        r.add_button(page, "分析の成績を集計し直す", self.start_stats)
         page = r.add_page("表示")
         r.add_button(page, "拡大", lambda: self.chart.zoom_x(0.7))
         r.add_button(page, "縮小", lambda: self.chart.zoom_x(1 / 0.7))
@@ -162,15 +183,88 @@ class MainWindow(QtWidgets.QMainWindow):
         r.add_button(page, "バージョン情報", lambda: self._show_help(
             "バージョン情報", f"株取引練習アプリ {__version__}"))
         r.setCurrentIndex(3)
-        r.setFixedHeight(r.sizeHint().height())
 
-        top = QtWidgets.QWidget()
-        layout = QtWidgets.QVBoxLayout(top)
-        layout.setContentsMargins(4, 4, 4, 0)
-        layout.setSpacing(2)
-        layout.addWidget(bar)
-        layout.addWidget(r)
-        self.setMenuWidget(top)
+        option = QtWidgets.QMainWindow.DockOption
+        self.setDockOptions(option.AnimatedDocks | option.AllowNestedDocks | option.AllowTabbedDocks)
+        self.info_dock = BarDock("情報バー", "info", bar, self)
+        self.ribbon_dock = BarDock("リボン", "ribbon", r, self)
+        top = QtCore.Qt.DockWidgetArea.TopDockWidgetArea
+        self.addDockWidget(top, self.info_dock)
+        self.addDockWidget(top, self.ribbon_dock)
+        self.splitDockWidget(self.info_dock, self.ribbon_dock, QtCore.Qt.Orientation.Vertical)
+
+    def _default_sizes(self) -> None:
+        self.resizeDocks([self.info_dock, self.ribbon_dock],
+                         [d.widget().sizeHint().height() for d in (self.info_dock, self.ribbon_dock)],
+                         QtCore.Qt.Orientation.Vertical)
+        self.resizeDocks([self.dock], [430], QtCore.Qt.Orientation.Horizontal)
+
+    # --- 描画 ---
+
+    def _build_drawing(self) -> None:
+        chart = self.chart
+        color = self.settings.value("shape_color")
+        if color and QtGui.QColor(color).isValid():
+            chart.shape_color = color
+        try:
+            width = float(self.settings.value("shape_width", dr.DEFAULT_WIDTH))
+            chart.shape_width = width if width in dr.WIDTHS else dr.DEFAULT_WIDTH
+        except (TypeError, ValueError):
+            pass
+        chart.shapes_changed.connect(self._save_shapes)
+        chart.tool_changed.connect(self._show_tool)
+        for key in (QtCore.Qt.Key.Key_Delete, QtCore.Qt.Key.Key_Backspace):  # Mac の delete は Backspace
+            QtGui.QShortcut(QtGui.QKeySequence(key), chart, chart.delete_shape,
+                            context=QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
+
+    def _save_shapes(self) -> None:
+        if self.current:
+            self.shape_book.set(self.current.symbol, self.chart.shapes)
+
+    def _show_tool(self, tool: str) -> None:
+        for key, button in self.tool_buttons.items():
+            button.setChecked(key == tool)
+        if tool:
+            how = "クリック" if tool == dr.HLINE else "ドラッグ"
+            self.status.setText(f"チャートの上を{how}すると{dr.KINDS[tool]}を描きます。「選択」でやめます。")
+
+    def _show_shape_style(self) -> None:
+        pix = QtGui.QPixmap(16, 16)
+        pix.fill(QtGui.QColor(self.chart.shape_color))
+        self.color_button.setIcon(QtGui.QIcon(pix))
+        self.width_button.setText(f"太さ {self.chart.shape_width:.0f}")
+
+    def _pick_shape_color(self) -> None:
+        now = self.chart.selected.color if self.chart.selected else self.chart.shape_color
+        color = QtWidgets.QColorDialog.getColor(QtGui.QColor(now), self, "図形の色")
+        if color.isValid():
+            self.set_shape_color(color.name())
+
+    def set_shape_color(self, color: str) -> None:
+        self.chart.set_shape_color(color)
+        self.settings.setValue("shape_color", color)
+        self._show_shape_style()
+
+    def set_shape_width(self, width: float) -> None:
+        self.chart.set_shape_width(width)
+        self.settings.setValue("shape_width", width)
+        self._show_shape_style()
+
+    def delete_shape(self) -> None:
+        if not self.chart.delete_shape():
+            self.status.setText("消したい図形を、先にクリックして選んでください。")
+
+    def ask_clear_shapes(self) -> None:
+        count = len(self.chart.shapes)
+        if not count or not self.current:
+            self.status.setText("この銘柄に図形はありません。")
+            return
+        hidden = count - len(self.chart.shown_shapes)
+        text = f"{self.current.code} {self.current.name} の図形{count}個をすべて消しますか？元には戻せません。"
+        if hidden:
+            text += f"\n（練習日より先の日付のため、今は隠している{hidden}個も消えます）"
+        if self.practice._confirm(text):
+            self.chart.clear_shapes()
 
     def _build_center(self) -> None:
         periods = QtWidgets.QHBoxLayout()
@@ -264,7 +358,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.close_analysis()
         result = analyze(self.chart.data, *self.chart.selection)
         title = f"{self.current.code} {self.current.name}"
-        dialog = self.analysis = AnalysisDialog(result, title, self.chart, self)
+        dialog = self.analysis = AnalysisDialog(result, title, self.chart, self, self.stats)
         corner = self.mapToGlobal(QtCore.QPoint(self.width() - dialog.width() - 12, 90))
         dialog.move(corner)  # チャートが隠れないように右側へ
         dialog.show()
@@ -336,13 +430,24 @@ class MainWindow(QtWidgets.QMainWindow):
                                       (date, cash, equity)):
             label.setText(f"{name}：{value}")
 
+    def settings_dict(self) -> dict:
+        """ほかのパソコンへ引き継ぐ設定 (指標と画面の配置)。"""
+        return {"indicators": [i.to_dict() for i in self.chart.indicators],
+                "layout_version": LAYOUT_VERSION,
+                "layout": bytes(self.saveState(LAYOUT_VERSION).toBase64().data()).decode("ascii")}
+
+    def apply_settings(self, data: dict) -> None:
+        items = [ind.Indicator.from_dict(d) for d in data["indicators"]]
+        self.set_indicators(items)
+        if data.get("layout_version") == LAYOUT_VERSION:
+            self.restoreState(QtCore.QByteArray.fromBase64(data["layout"].encode("ascii")), LAYOUT_VERSION)
+
     def reset_layout(self) -> None:
-        self.restoreState(self._default_layout)
-        self.dock.setFloating(False)
-        self.dock.show()
-        self.practice_dock.setFloating(False)
-        self.practice_dock.show()
-        self.resizeDocks([self.dock], [430], QtCore.Qt.Orientation.Horizontal)
+        self.restoreState(self._default_layout, LAYOUT_VERSION)
+        for dock in (self.info_dock, self.ribbon_dock, self.dock, self.practice_dock):
+            dock.setFloating(False)
+            dock.show()
+        self._default_sizes()
 
     def _show_help(self, title: str, body: str) -> None:
         QtWidgets.QMessageBox.information(self, title, body)
@@ -415,6 +520,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.close_analysis()  # チャートが変わると結果と合わなくなる
         cutoff = self.practice.cutoff()
         data = ChartData.from_bars(self.store.bars(symbol.symbol, end=cutoff))
+        self.chart.set_shapes(self.shape_book.get(symbol.symbol))
         self.chart.set_notes(*self.practice.notes(symbol), self.practice.memo_mode)
         self.title.setText("  ".join(
             t for t in (symbol.code, symbol.name, symbol.market, symbol.sector) if t))
@@ -426,6 +532,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self.status.setText(
                 f"{len(data):,}日分（{'練習日' if cutoff else '最新'} {data.dates[-1]:%Y/%m/%d}）" if data
                                 else "この銘柄の株価データはまだありません")
+            hidden = len(self.chart.shapes) - len(self.chart.shown_shapes)
+            if data and hidden:
+                self.status.setText(f"{self.status.text()}　練習日より先に描いた図形{hidden}個は隠しています")
         self._refresh_current()
 
     def eventFilter(self, obj, event) -> bool:
@@ -486,7 +595,15 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self.stop_update()
 
-    def start_update(self, args: List[str]) -> None:
+    def start_stats(self) -> None:
+        """「分析」に出す手法の成績を、今の株価データで集計し直す。"""
+        if self.process is not None:
+            self.status.setText("データの更新が終わってから、もう一度押してください。")
+            return
+        self.start_update(["-m", "kabutrainer", "--db", str(self.db), "stats"],
+                          "手法の成績を集計しています…")
+
+    def start_update(self, args: List[str], message: str = "データを更新しています…") -> None:
         p = self._new_process()
         p.readyReadStandardOutput.connect(self._read_progress)
         p.finished.connect(self._update_finished)
@@ -495,7 +612,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._stopping = False
         self._last_line = ""
         self.update_button.setText("更新を止める")
-        self.status.setText("データを更新しています…")
+        self.status.setText(message)
         p.start(sys.executable, args)
 
     def stop_update(self) -> None:
@@ -529,6 +646,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.process.deleteLater()
             self.process = None
         self.update_button.setText("株価データの更新")
+        self.stats = PatternStats.load(self.db.parent)
         self.reload()
         latest = self.store.latest_date()
         self.status.setText(message + (f"（最新 {latest:%Y/%m/%d}）" if latest else ""))
@@ -542,7 +660,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 p.kill()
                 p.waitForFinished(3000)
         self.settings.setValue("geometry", self.saveGeometry())
-        self.settings.setValue("state", self.saveState())
+        self.settings.setValue("state", self.saveState(LAYOUT_VERSION))
         self.settings.sync()
         self.store.close()
         super().closeEvent(event)

@@ -5,22 +5,22 @@ from typing import Callable, Optional
 
 from PySide6 import QtCore, QtWidgets
 
+from .flow import FlowBox
+
 
 class Ribbon(QtWidgets.QTabWidget):
     def __init__(self) -> None:
         super().__init__()
         self.setDocumentMode(True)
+        self.setUsesScrollButtons(True)
         self.buttons: dict[str, QtWidgets.QToolButton] = {}
 
-    def add_page(self, title: str) -> QtWidgets.QHBoxLayout:
-        page = QtWidgets.QWidget()
-        row = QtWidgets.QHBoxLayout(page)
-        row.setContentsMargins(6, 2, 6, 2)
-        row.addStretch(1)
+    def add_page(self, title: str) -> FlowBox:
+        page = FlowBox()
         self.addTab(page, title)
-        return row
+        return page
 
-    def add_button(self, row: QtWidgets.QHBoxLayout, text: str,
+    def add_button(self, page: FlowBox, text: str,
                    action: Optional[Callable] = None, later: str = "") -> QtWidgets.QToolButton:
         button = QtWidgets.QToolButton()
         button.setText(text)
@@ -31,6 +31,11 @@ class Ribbon(QtWidgets.QTabWidget):
         else:
             button.setEnabled(False)
             button.setToolTip(f"{later}で使えるようになります")
-        row.insertWidget(row.count() - 1, button)
+        page.flow.addWidget(button)
         self.buttons[text] = button
         return button
+
+    def resizeEvent(self, ev) -> None:
+        super().resizeEvent(ev)
+        for i in range(self.count()):  # 隠れているタブも揃え、切り替えても高さが変わらないようにする
+            self.widget(i).fit(self.width())
