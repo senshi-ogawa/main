@@ -183,6 +183,58 @@ class TestDrawingScreen(TestWindow):
         self.click(190, 102)
         self.assertEqual(len(win.shape_book.get("2914.T")), 3)
 
+    def test_click_leaves_a_vertical_line(self):
+        self.pick("2914")
+        win, chart = self.win, self.win.chart
+        dates = list(chart.data.dates)
+        self.click(250, 103)
+        self.assertEqual(chart.pinned, dates[250])
+        for pane in chart.panes:
+            self.assertTrue(pane.pin.isVisible())
+            self.assertEqual(pane.pin.value(), 250)
+        chart._mouse_moved(chart.panes[0], QtCore.QPointF(-50, -50))  # カーソルが外へ出ても残る
+        self.assertTrue(chart.panes[0].pin.isVisible())
+        self.assertIn(f"{dates[250]:%Y/%m/%d}", chart.info.text())
+        self.click(240, 103)
+        self.assertEqual(chart.panes[0].pin.value(), 240)
+        win.add_indicator("rsi")                     # 描き直しても残る
+        self.assertEqual([p.pin.value() for p in chart.panes], [240] * 3)
+        win.practice.start(dates[200], 1_000_000)    # 練習日より先の線は出さない
+        self.assertFalse(chart.panes[0].pin.isVisible())
+        self.click(190, 103)
+        win.practice.next_day()
+        self.assertEqual(chart.pinned_index, 190)
+        self.click(190, 103)
+        self.assertIsNone(chart.pinned)
+
+    def test_drawing_box_follows_the_tab(self):
+        self.pick("2914")
+        win, chart, box = self.win, self.win.chart, self.win.draw_box
+        self.assertFalse(box.isVisible())
+        win.ribbon.setCurrentIndex(2)
+        self.assertTrue(box.isVisible())
+        box.tools[dr.LINE].click()
+        self.assertEqual(chart.tool, dr.LINE)
+        self.assertTrue(box.tools[dr.LINE].isChecked() and win.tool_buttons[dr.LINE].isChecked())
+        self.drag((220, 100), (260, 105))
+        self.assertEqual(len(chart.shapes), 1)
+        self.assertTrue(box.isVisible())             # 描いた後も続けて選べる
+        box.delete.click()
+        self.assertEqual(chart.shapes, [])
+
+        left, start = QtCore.Qt.MouseButton.LeftButton, box.pos()
+        QtTest.QTest.mousePress(box, left, pos=QtCore.QPoint(20, 12))
+        QtTest.QTest.mouseMove(box, QtCore.QPoint(60, 42))
+        self.app.processEvents()
+        QtTest.QTest.mouseRelease(box, left, pos=QtCore.QPoint(20, 12))
+        self.assertNotEqual(box.pos(), start)
+        self.assertEqual(win.settings.value("draw_box"), box.pos())
+
+        box.tools[dr.RECT].click()
+        box.finish.click()
+        self.assertFalse(box.isVisible())
+        self.assertEqual((chart.tool, win.ribbon.currentIndex()), ("", 3))
+
     def test_boxes_move_and_layout_is_kept(self):
         win = self.win
         area = QtCore.Qt.DockWidgetArea

@@ -2,12 +2,15 @@
 
 ホイールで拡大縮小、トラックパッドの横スワイプか Shift + ドラッグで期間を移動する。
 左ドラッグは期間の選択 (網がけと本数の表示)、右クリックはメニュー。
+クリックした日には縦の線が残る。同じ日をもう一度クリックすると消える。
 描画の道具を選んでいる間の左ドラッグは図形を描き、選んだ図形の上では図形を動かす。
 縦軸は見えている範囲に自動で合わせる。右の価格の目盛りをドラッグかホイールすると手動になる。
 サブ枠 (出来高・RSI など) は横軸を共有し、境界をドラッグして高さを変えられる。
 """
 from __future__ import annotations
 
+import bisect
+import datetime as dt
 from typing import List, Optional
 
 import numpy as np
@@ -29,6 +32,7 @@ RIGHT_SPACE = 3          # 最新の足の右に空ける本数
 SELECTION_COLOR = "#f2c14e"
 SELECTION_ALPHA = 55
 HINT_COLOR = "#b000c8"
+PIN_COLOR = "#333333"     # クリックした日に残る縦の線
 GRAB = 7                 # 図形の線からこの画素数以内なら選べる
 AXIS_WIDTH = 76
 BODY = 0.35              # 足の幅の半分
@@ -103,7 +107,8 @@ class TimeViewBox(pg.ViewBox):
             self.menu_asked.emit(self.mapToView(ev.pos()).x(), QtCore.QPoint(int(pos.x()), int(pos.y())))
         elif ev.button() == QtCore.Qt.MouseButton.LeftButton:
             ev.accept()
-            self.clicked.emit(self.mapToView(ev.pos()))
+            if not ev.double():  # 2回目も数えると、残した線がすぐ消えてしまう
+                self.clicked.emit(self.mapToView(ev.pos()))
 
     def wheelEvent(self, ev, axis=None) -> None:
         if ev.orientation() == QtCore.Qt.Orientation.Horizontal:
@@ -210,6 +215,9 @@ class Pane:
             angle=90, movable=False, pen=pg.mkPen("#888888", style=QtCore.Qt.PenStyle.DashLine))
         self.cursor.hide()
         self.plot.addItem(self.cursor, ignoreBounds=True)
+        self.pin = pg.InfiniteLine(angle=90, movable=False, pen=pg.mkPen(PIN_COLOR, width=1.5))
+        self.pin.hide()
+        self.plot.addItem(self.pin, ignoreBounds=True)
         self.region = pg.LinearRegionItem(movable=False, pen=pg.mkPen(None))
         self.region.setZValue(-20)
         self.region.hide()
@@ -245,6 +253,7 @@ class ChartView(QtWidgets.QWidget):
         self.selected: Optional[dr.Shape] = None
         self.tool = ""
         self.shape_color, self.shape_width = dr.DEFAULT_COLOR, dr.DEFAULT_WIDTH
+        self.pinned: Optional[dt.date] = None  # 縦の線を残している日
         self._shape_items: list = []
         self._drag = None  # 動かしている図形: (図形, 動かす点の番号, 始めの位置)
         self.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
@@ -350,7 +359,7 @@ class ChartView(QtWidgets.QWidget):
             self.show_bars(INITIAL_BARS)
         self._draw_notes()
         self._draw_shapes()
-        self._show_info(n - 1)
+        self._show_pin()
 
     def set_notes(self, marks: list, memos: list, mode: str) -> None:
         """売買の印 (日付, +1/-1) と理由メモ (日付, 文章)。次の set_data から表示する。"""
@@ -528,6 +537,36 @@ class ChartView(QtWidgets.QWidget):
         self._draw_shapes()
         if self.selected is None:
             self.clear_selection()
+            self.toggle_pin(int(round(at.x())))
+
+    def toggle_pin(self, i: int) -> None:
+        """i 番目の足に縦の線を残す。同じ足なら消す。"""
+        if not self.data or not 0 <= i < len(self.data):
+            return
+        date = self.data.dates[i]
+        self.pinned = None if date == self.pinned else date
+        self._show_pin()
+
+    @property
+    def pinned_index(self) -> Optional[int]:
+        """縦の線の足の番号。表示中のデータにその日がなければ None。"""
+        if self.pinned is None or not self.data:
+            return None
+        i = bisect.bisect_left(self.data.dates, self.pinned)
+        return i if i < len(self.data) and self.data.dates[i] == self.pinned else None
+
+    def _show_pin(self) -> None:
+        i = self.pinned_index
+        for pane in self.panes:
+            pane.pin.setVisible(i is not None)
+            if i is not None:
+                pane.pin.setPos(i)
+        self._show_info(self._resting_index())
+
+    def _resting_index(self) -> int:
+        """カーソルがチャートの外にあるとき、上に数値を出す足。"""
+        i = self.pinned_index
+        return len(self.data) - 1 if i is None else i
 
     def _swept(self, main: bool, start, now, first: bool, last: bool) -> None:
         if not self.data:
@@ -755,7 +794,7 @@ class ChartView(QtWidgets.QWidget):
             p.cursor.setVisible(hit)
             if hit:
                 p.cursor.setPos(i)
-        self._show_info(i if hit else len(self.data) - 1)
+        self._show_info(i if hit else self._resting_index())
 
     def _show_info(self, i: int) -> None:
         d = self.data
