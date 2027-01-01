@@ -10,7 +10,6 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtTest import QTest
 
 from kabutrainer import practice as pr
-from kabutrainer.ui.sell_dialog import SellDialog
 
 LEFT = QtCore.Qt.MouseButton.LeftButton
 RIGHT = QtCore.Qt.MouseButton.RightButton
@@ -53,6 +52,23 @@ class TestLots(unittest.TestCase):
         with self.assertRaises(ValueError):
             s.back()
         self.assertEqual(s.account(costs).cash, 1_005_000)
+
+
+class TestShort(unittest.TestCase):
+    def test_short_stock_profit_cash_and_both_sides(self):
+        s, b, costs = session(cash=50_000), bars([100, 100, 120, 80, 80, 80]), pr.Costs()
+        s.advance(b, -100, "", costs, mode="open")  # 100円で空売り
+        self.assertEqual(s.account(costs).cash, 50_000)  # 建てても現金は動かない
+        s.advance(b, 100, "", costs, mode="open")  # 120円で買い (両建て)
+        a = s.account(costs)
+        self.assertEqual((a.side(1), a.side(-1), a.cash), ((100, 120), (100, 100), 38_000))
+        self.assertEqual(a.equity(120), 38_000 + 12_000 - 2_000)
+        s.advance(b, 100, "", costs, mode="close")  # 80円で買い戻し
+        a = s.account(costs)
+        self.assertEqual((a.side(1)[0], a.side(-1)[0], a.realized, a.cash), (100, 0, 2000, 40_000))
+        with self.assertRaises(ValueError):
+            s.advance(b, 100, "", costs, mode="close")
+        self.assertIn("担保", s.advance(b, -1000, "", costs, mode="open").rejected)
 
 
 class TestOperations(TestPracticeScreen):
@@ -113,30 +129,91 @@ class TestOperations(TestPracticeScreen):
         self.assertEqual(len(chart.data), 141)
         self.assertTrue(self.win.action_box.isVisible())
 
-    def test_action_box_buttons_and_selling_a_lot(self):
+    def test_action_box_buys_and_sells_a_held_lot(self):
         self.start()
         practice, box = self.win.practice, self.win.action_box
         buttons = box.buttons
-        buttons["buy"].click()
+        self.assertLess(buttons["back"].x(), buttons["next"].x())
+        buttons["buy"].click()  # 保有がなければ、すぐ株数の欄
+        box.quantity.setValue(200)
+        box.choices["ok"].click()
+        self.assertIn("買い 200", box.order.text())
         buttons["next"].click()
         buttons["buy"].click()
+        box.choices["ok"].click()
         buttons["next"].click()
-        lots = practice.session.account(practice.costs).lots
-        self.assertEqual(len(lots), 2)
-        dialog = SellDialog(lots, 100, 300.0)
-        self.assertFalse(dialog.ok.isEnabled())
-        dialog.boxes[1].setValue(100)
-        self.assertEqual(dialog.picks(), [[lots[1][0], 100]])
-        practice.sell_lots(dialog.picks())
+        lots = practice.holdings(1)
+        self.assertEqual([l[1] for l in lots], [200, 100])
+        buttons["sell"].click()
+        box.choices["held"].click()
+        self.assertEqual(len(box.rows), 2)
+        self.app.processEvents()
+        self.assertGreaterEqual(box.height(), box.sizeHint().height())  # 部品が重ならない
+        self.assertFalse(box.rows[0].geometry().intersects(box.rows[1].geometry()))
+        box.rows[1].quantity.setValue(100)
+        QTest.mouseClick(box.rows[1], LEFT)
         self.assertIn("分 100", box.order.text())
+        buttons["sell"].click()  # 別の分を足す
+        box.choices["held"].click()
+        box.rows[0].quantity.setValue(100)
+        QTest.mouseClick(box.rows[0], LEFT)
+        self.assertEqual(practice.panel.quantity.value(), 200)
         buttons["next"].click()
-        self.assertEqual([l[0] for l in practice.session.account(practice.costs).lots], [lots[0][0]])
+        self.assertEqual([l[:2] for l in practice.holdings(1)], [[lots[0][0], 100]])
         days = len(self.win.chart.data)
         buttons["back"].click()
         self.assertEqual(len(self.win.chart.data), days - 1)
-        self.assertEqual(len(practice.session.account(practice.costs).lots), 2)
-        practice.end()
+        buttons["sell"].click()
+        box.choices["held"].click()
+        box.choices["all"].click()
+        self.assertEqual(practice.panel.quantity.value(), 300)
+        buttons["next"].click()
+        self.assertEqual(practice.holdings(1), [])
+
+    def test_new_sell_and_buy_back(self):
+        self.start()
+        practice, box = self.win.practice, self.win.action_box
+        box.buttons["sell"].click()
+        self.assertFalse(box.choices["held"].isEnabled())
+        box.choices["new"].click()
+        box.choices["ok"].click()
+        self.assertIn("新規売り 100", box.order.text())
+        box.buttons["next"].click()
+        self.assertEqual(practice.session.days[-1].action, "新規売り")
+        self.assertEqual(len(practice.holdings(-1)), 1)
+        box.buttons["buy"].click()
+        box.choices["cover"].click()
+        box.choices["all"].click()
+        box.buttons["next"].click()
+        a = practice.session.account(practice.costs)
+        self.assertEqual((a.lots, a.realized), ([], -100))  # 始値が1円ずつ上がるので損
+
+    def test_finish_returns_to_the_initial_state(self):
+        self.start()
+        practice, box = self.win.practice, self.win.action_box
+        practice.add_order(1)
+        practice.next_day()
+        practice._confirm = lambda text: True
+        box.finish.click()
+        self.assertIsNone(practice.session)
         self.assertFalse(box.isVisible())
+        self.assertEqual(len(self.win.chart.data), 200)
+        self.assertEqual(self.win.practice_labels[1].text(), "現金：―")
+        self.assertTrue(practice.files.load_all()[0].ended)
+
+    def test_moving_averages_stop_at_ten(self):
+        import kabutrainer.ui.main_window as mw
+        shown = []
+        original = mw.QtWidgets.QMessageBox.information
+        mw.QtWidgets.QMessageBox.information = lambda *a: shown.append(a)
+        try:
+            self.assertEqual(sum(i.key == "sma" for i in self.win.chart.indicators), 3)
+            for key in ["sma", "ema", "wma"] * 3:
+                self.win.add_indicator(key)
+        finally:
+            mw.QtWidgets.QMessageBox.information = original
+        averages = [i for i in self.win.chart.indicators if i.key in ("sma", "ema", "wma")]
+        self.assertEqual((len(averages), len({i.colors[0] for i in averages}), len(shown)), (10, 10, 2))
 
 
 # 画面の土台だけを借りる。練習側のテストを二重に走らせない

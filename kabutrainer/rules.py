@@ -198,25 +198,35 @@ def _condition(rule: Rule, series: Series, i: int, qty: int, avg: float) -> Opti
 
 
 def violations(rules: Sequence[Rule], series: Series, i: int, order: int,
-               qty: int, avg: float, cash: float, rate: float = 1.0) -> List[str]:
-    """i 日目の判断 order が破っているルールの文章。qty などは判断した時点の口座。"""
+               long: tuple, short: tuple, cash: float, rate: float = 1.0,
+               mode: str = "") -> List[str]:
+    """i 日目の判断 order が破っているルールの文章。
+
+    long と short は、判断した時点の買いと売り建ての (数量, 取得価格)。mode は注文の新規・決済。
+    """
     out = []
     for rule in rules:
         if not rule.enabled:
             continue
         if rule.kind == "max_buy":
             amount = order * float(series.data.close[i]) * rate
-            if order > 0 and amount > max(cash, 0) * rule.right_n / 100:
+            if order > 0 and mode != "close" and amount > max(cash, 0) * rule.right_n / 100:
                 out.append(rule.text)
             continue
+        if rule.kind == "must_sell":
+            qty, avg = long
+        elif rule.kind == "must_buy":
+            qty, avg = -short[0], short[1]
+        else:  # 含み損益は、買いがあれば買い、なければ売り建てで見る
+            qty, avg = long if long[0] else (-short[0], short[1])
         met = _condition(rule, series, i, qty, avg)
         if met is None:
             continue
         broken = {
             "buy_only": order > 0 and not met, "no_buy": order > 0 and met,
             "sell_only": order < 0 and not met, "no_sell": order < 0 and met,
-            "must_sell": qty > 0 and met and order >= 0,
-            "must_buy": qty < 0 and met and order <= 0,
+            "must_sell": qty > 0 and met and not (order < 0 and mode != "open"),
+            "must_buy": qty < 0 and met and not (order > 0 and mode != "open"),
         }[rule.kind]
         if broken:
             out.append(rule.text)
