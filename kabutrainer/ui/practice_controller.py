@@ -15,6 +15,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import indicators as ind
 from .. import method as md
+from .. import method_text as mt
 from .. import position as ps
 from .. import practice as pr
 from .. import rules as rl
@@ -23,6 +24,7 @@ from ..drawings import ShapeBook
 from .balloon import Balloon
 from .costs_dialog import CostsDialog
 from .method_dialog import MethodDialog
+from .method_text_dialog import MethodTextDialog
 from .notes_dialog import NotesDialog
 from .practice_panel import PracticePanel
 from .rules_dialog import RulesDialog
@@ -327,6 +329,15 @@ class PracticeController(QtCore.QObject):
         if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
             self.book.methods = dialog.methods
             self.save_book()
+
+    def method_text(self, method: rl.Method, request: bool) -> str:
+        return mt.write(method, self.book, self.files.load_all(), self.store.bars, self.costs, self.rate_for, request)
+
+    def show_method_text(self) -> None:
+        if not self.book.methods:
+            self.warn("先に「手法の型」で型を作ってください。")
+            return
+        MethodTextDialog(self.book.methods, self.panel.method.currentData() or "", self.method_text, self.window).exec()
 
     def _fill_time(self) -> str:
         """注文が約定する時。日付だけを見せ、先の株価は見せない。"""
