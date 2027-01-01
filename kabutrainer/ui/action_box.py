@@ -1,4 +1,4 @@
-"""練習中にチャートの上に出る、大きな操作ボタンの箱。一番上に含み損益を出す。
+"""練習中にチャートの上に出る、大きな操作ボタンの箱。一番上に含み損益、一番下に保有中の建玉を出す。
 
 「買う」「売る」を押すと、箱の下の方に続きの選択肢や株数の欄が出る。
 選んだ内容は注文になり、「1日進める」で次の日の始値で約定する。
@@ -9,6 +9,7 @@ from typing import Optional
 
 from PySide6 import QtCore, QtWidgets
 
+from ..position import price_text
 from .floating_box import FloatingBox
 
 # (名前, 表示, 色)。並びは左上から右へ
@@ -31,6 +32,68 @@ def _button(text: str, slot=None, height: int = 34) -> QtWidgets.QPushButton:
     if slot:
         b.clicked.connect(lambda _=False: slot())
     return b
+
+
+class Holdings(QtWidgets.QScrollArea):
+    """保有中の建玉の一覧。入りきらないときは字を小さくし、次に1件を1行にまとめる。
+
+    それでも入らなければ、その旨を出して、中で上下に動かせるようにする。
+    """
+
+    SIZES = ((22, False), (18, False), (15, False), (15, True))  # (株数と損益の字の大きさ, 1行にまとめるか)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("holdings")
+        self.setStyleSheet("#holdings { background:white; border:none; border-top:2px solid #999; }")
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        self.label = QtWidgets.QLabel()
+        self.label.setTextFormat(QtCore.Qt.TextFormat.RichText)
+        self.label.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop)
+        self.label.setStyleSheet("background:white; color:black;")
+        self.setWidget(self.label)
+        self.lots: list = []
+        self.unit = "株"
+
+    def show_lots(self, lots: list, unit: str) -> None:
+        """lots は (買い +1 / 売り建て -1, 建てた日, 数量, 価格の文字, 今の損益)。"""
+        self.lots, self.unit = lots, unit
+
+    def _html(self, size: int, single: bool, more: bool = False) -> str:
+        small = max(12, size - 7)
+        head = f"<div style='font-size:14px; font-weight:bold; color:#333;'>保有中の建玉" \
+               f"{f'：{len(self.lots)}件' if self.lots else '：なし'}{'（上下に動かせます）' if more else ''}</div>"
+        rows = ""
+        for sign, date, qty, price, gain in self.lots:
+            side, color = ("買い", GAIN) if sign > 0 else ("売り", LOSS)
+            amount = round(gain)
+            tone = GAIN if amount > 0 else LOSS if amount < 0 else EVEN
+            _year, month, day = date.split("-")
+            when = f"{int(month)}/{int(day)}"
+            rows += (
+                f"<tr><td style='padding-top:4px; font-size:{size}px; font-weight:800; color:{color};'>"
+                f"{side} {qty:,}{self.unit}"
+                + (f"<span style='font-size:{small}px; font-weight:normal; color:#333;'>　{when} {price}</span>"
+                   if single else "") + "</td>"
+                f"<td align='right' style='padding-top:4px; font-size:{size}px; font-weight:800; color:{tone};'>"
+                f"{f'{amount:+,}' if amount else '0'}円</td></tr>")
+            rows += "" if single else (
+                f"<tr><td colspan='2' style='font-size:{small}px; color:#333;'>"
+                f"{when} に {price} で{'買い' if sign > 0 else '売り建て'}</td></tr>")
+        return head + (f"<table width='100%' cellspacing='0' cellpadding='0'>{rows}</table>" if rows else "")
+
+    def fit(self, width: int, room: int) -> None:
+        """幅 width、高さ room までに収める。"""
+        for size, single in self.SIZES:
+            self.label.setText(self._html(size, single))
+            height = self.label.heightForWidth(width) if self.label.hasHeightForWidth() else self.label.sizeHint().height()
+            if height + 4 <= room:
+                break
+        else:
+            self.label.setText(self._html(size, single, True))
+        self.setFixedHeight(min(height + 4, max(room, 70)))
 
 
 class LotRow(QtWidgets.QFrame):
@@ -109,6 +172,8 @@ class ActionBox(FloatingBox):
         layout.addWidget(self.order)
         layout.addWidget(self.cancel)
         layout.addWidget(self.finish)
+        self.held = Holdings()
+        layout.addWidget(self.held)
         self.page = ""
         self.choices: dict = {}
         self.rows: list = []
@@ -126,6 +191,17 @@ class ActionBox(FloatingBox):
             f"<span style='color:{color}; font-size:14px;'>　{note}</span><br>"
             f"<span style='color:{color}; font-size:32px; font-weight:800;'>{number}円</span>")
 
+    def show_holdings(self) -> None:
+        """保有中の建玉をすべて、箱のいちばん下に出す。"""
+        practice, lots = self.practice, []
+        if practice.session is not None:
+            now = practice.latest_price()
+            for sign in (1, -1):
+                lots += [(sign, date, qty, price_text(practice.session, cost), practice.lot_gain(sign, qty, cost, rate, now))
+                         for date, qty, cost, rate in practice.holdings(sign)]
+        self.held.show_lots(lots, "通貨" if practice.session is not None and practice.session.fx else "株")
+        self.fit()
+
     # --- 「買う」「売る」の続き ---
 
     def open(self, page: str) -> None:
@@ -142,7 +218,7 @@ class ActionBox(FloatingBox):
             self._choice("new", "新規に売る", lambda: self._ask(-1, "open", "新規に売る"))
             self._choice("held", "保有中の株を売る", lambda: self._lots(1)).setEnabled(
                 bool(self.practice.holdings(1)))
-        self._fit()
+        self.fit()
 
     def _clear(self) -> None:
         while self.area.count():
@@ -180,7 +256,7 @@ class ActionBox(FloatingBox):
         layout.addWidget(self.quantity, 1)
         self.area.addWidget(row)
         self._choice("ok", f"この数で{label}", lambda: self._confirm(side, mode))
-        self._fit()
+        self.fit()
         self.asking = (side, mode)
         self.quantity.valueChanged.connect(lambda _: self.recheck())
         self.recheck()
@@ -222,16 +298,15 @@ class ActionBox(FloatingBox):
         """保有の一覧。重ねて選び、クリックで注文にする。"""
         self._clear()
         practice = self.practice
-        price, rate = practice.latest_price()
-        fx = practice.session.fx
         inner = QtWidgets.QWidget()
         inner.setStyleSheet("background:white;")
         column = QtWidgets.QVBoxLayout(inner)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(4)
         verb = "売る" if sign > 0 else "買い戻す"
+        now = practice.latest_price()
         for date, qty, cost, cost_rate in practice.holdings(sign):
-            gain = sign * qty * ((price - cost) * rate if fx else price * rate - cost * cost_rate)
+            gain = practice.lot_gain(sign, qty, cost, cost_rate, now)
             row = LotRow(date, qty, cost, gain, practice.session.unit)
             row.clicked.connect(lambda s=sign, d=date, r=row: self._pick(s, d, r))
             column.addWidget(row)
@@ -246,7 +321,7 @@ class ActionBox(FloatingBox):
         self.area.addWidget(hint)
         self.area.addWidget(scroll)
         self._choice("all", f"全部{verb}", lambda: self._all(sign), 36)
-        self._fit()
+        self.fit()
 
     def _pick(self, sign: int, date: str, row: LotRow) -> None:
         row.quantity.interpretText()
@@ -265,10 +340,16 @@ class ActionBox(FloatingBox):
         self.open("")
         self.practice.window.chart.setFocus()
 
-    def _fit(self) -> None:
+    def fit(self) -> None:
         # 表示前の部品は大きさに数えられないので、先に表示してから測る
         for i in range(self.area.count()):
             self.area.itemAt(i).widget().show()
+        self.held.setFixedHeight(0)  # ほかの部品の高さを先に決め、残りを建玉に使う
+        self.layout().invalidate()
+        self.layout().activate()
+        hint = self.layout().totalSizeHint()
+        margins = self.layout().contentsMargins()
+        self.held.fit(hint.width() - margins.left() - margins.right() - 4, self.parentWidget().height() - hint.height())
         self.layout().invalidate()
         self.layout().activate()
         self.adjustSize()

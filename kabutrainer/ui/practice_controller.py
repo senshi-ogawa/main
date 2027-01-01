@@ -177,6 +177,11 @@ class PracticeController(QtCore.QObject):
         if lots:
             self.set_order(-sign, sum(l[1] for l in lots), "close", [[l[0], l[1]] for l in lots])
 
+    def lot_gain(self, sign: int, qty: int, cost: float, cost_rate: float, now: tuple) -> float:
+        """建玉1つの損益 (円)。now は latest_price の値。"""
+        price, rate = now
+        return sign * qty * ((price - cost) * rate if self.session.fx else price * rate - cost * cost_rate)
+
     def latest_price(self) -> tuple:
         """練習日の終値と、円への換算。"""
         last = self.store.bars(self.session.symbol, end=self.session.current_date)[-1]
@@ -262,7 +267,7 @@ class PracticeController(QtCore.QObject):
         when = self._fill_time() if ordered else ""
         self.panel.order_label.setText(f"{when}\n{text}" if when else f"→ {text}")
         self.window.action_box.order.setText(f"{when}\n{text}" if when else f"次の日：{text}")
-        self.window.action_box.adjustSize()
+        self.window.action_box.fit()
         self._show_rule_check()
         self._show_position()
         warning = self._order_warning()
@@ -476,6 +481,7 @@ class PracticeController(QtCore.QObject):
             p.position.setText("練習を始めると、買いと売りの建玉の状態と助言がここに出ます。")
             self.window.show_account("―", "―", "―")
             self.window.action_box.show_gain(None)
+            self.window.action_box.show_holdings()
             self.window.chart.set_level(None)
             return
         a = s.account(self.costs)
@@ -492,6 +498,7 @@ class PracticeController(QtCore.QObject):
         cost = sum(abs(qty) * price * lot_rate for _date, qty, price, lot_rate in a.lots)
         gain = a.unrealized(price, rate, s.fx)
         self.window.action_box.show_gain(gain if a.lots else None, gain / cost if cost else 0.0)
+        self.window.action_box.show_holdings()
         if self.window.current is not None:
             self.window.chart.set_level(self.break_even(self.window.current))
         judged = self._judge() if self.rule_mode != "非表示" else {}
