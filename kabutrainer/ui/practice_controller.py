@@ -58,9 +58,7 @@ class PracticeController(QtCore.QObject):
             shortcut.activated.connect(action)
 
     def _escape(self) -> None:
-        if self.window.chart.tool:
-            self.window.chart.set_tool("")  # 描くのをやめる
-        else:
+        if not self.window.chart.release():  # チャートに解除するものがなければ、注文を取り消す
             self.clear_order()
 
     # --- 練習日 ---

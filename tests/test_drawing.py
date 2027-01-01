@@ -22,19 +22,63 @@ D = dt.date
 
 
 class TestShapes(unittest.TestCase):
+    def drawn(self, kind, spots, **style):
+        days = [D(2024, 1, 1) + dt.timedelta(n) for n in range(3)]
+        shape = dr.Shape(kind, [(days[n], p) for n, (_, p) in enumerate(spots)], **style)
+        return dr.sketch(shape, spots, lambda x, y: (x, y), (200, 100))
+
     def test_distance(self):
-        line = dr.Shape(dr.LINE, [(D(2024, 1, 1), 0), (D(2024, 1, 2), 0)])
-        self.assertEqual(dr.distance(line, [(0, 0), (10, 0)], 5, 3), 3)
-        self.assertEqual(dr.distance(line, [(0, 0), (10, 0)], 13, 4), 5)
-        rect = dr.Shape(dr.RECT, line.points)
-        self.assertEqual(dr.distance(rect, [(0, 0), (10, 10)], 5, 5), 5)  # 中ではなく枠で選ぶ
-        flat = dr.Shape(dr.HLINE, line.points[:1])
-        self.assertEqual(dr.distance(flat, [(0, 7)], 999, 9), 2)
+        line = self.drawn(dr.LINE, [(0, 0), (10, 0)])
+        self.assertEqual((dr.distance(line, 5, 3), dr.distance(line, 13, 4)), (3, 5))
+        rect = self.drawn(dr.RECT, [(0, 0), (10, 10)])
+        self.assertEqual(dr.distance(rect, 5, 5), 5)  # 中ではなく枠で選ぶ
+        self.assertEqual(dr.distance(self.drawn(dr.HLINE, [(0, 7)]), 150, 9), 2)
+        self.assertEqual(dr.distance(self.drawn(dr.VLINE, [(7, 0)]), 9, 90), 2)
+        self.assertEqual(dr.distance(self.drawn(dr.TEXT, [(20, 20)], text="上値"), 30, 28), 0)
+
+    def test_every_kind_draws_something(self):
+        for kind in dr.KINDS:
+            spots = [(20, 80), (80, 20), (20, 95)][:dr.count(kind)]
+            drawn = self.drawn(kind, spots, text="▲")
+            self.assertTrue(drawn.lines or drawn.texts, kind)
+            self.assertTrue(np.isfinite(dr.distance(drawn, 1, 1)), kind)
+            if len(spots) > 1:  # 始点と終点が同じ足や同じ所でも止まらない
+                self.drawn(kind, [(20, 80)] + [(20, 20)] * (len(spots) - 1))
+                self.drawn(kind, [(20, 80)] * len(spots))
+
+    def test_arrow_head_size_and_ends(self):
+        one = self.drawn(dr.ARROW, [(0, 50), (100, 50)], head_length=20.0, head_width=10.0)
+        self.assertEqual(one.heads, [[(100, 50), (80, 55), (80, 45)]])
+        both = self.drawn(dr.ARROW, [(0, 50), (100, 50)], head_at="both")
+        self.assertEqual([h[0] for h in both.heads], [(0, 50), (100, 50)])
+        short = self.drawn(dr.ARROW, [(0, 50), (10, 50)], head_length=20.0, head_width=10.0)
+        self.assertEqual(short.heads[0][1], (0, 52.5))  # 矢印より長い先は縮める
+
+    def test_levels_and_extension(self):
+        fib = self.drawn(dr.FIB, [(20, 100), (80, 200)], extend="right")
+        self.assertEqual([round(a[1], 1) for a, _ in fib.lines[:-1]], [200, 176.4, 161.8, 150, 138.2, 123.6, 100])
+        self.assertEqual({b[0] for _, b in fib.lines[:-1]}, {200})
+        for spots in ([(20, 50), (80, 50)], [(80, 50), (20, 50)]):  # どちら向きに描いても右は右
+            (a, _), (b, _) = self.drawn(dr.LINE, spots, extend="right").lines[0]
+            self.assertEqual(min(a, b), 20)
+            self.assertGreater(max(a, b), 200)
+        (a, b), (c, d) = self.drawn(dr.CHANNEL, [(0, 10), (10, 20), (5, 35)]).lines
+        self.assertEqual((a, b, c, d), ((0, 10), (10, 20), (0, 30), (10, 40)))
+        times = self.drawn(dr.FIB_TIME, [(10, 0), (20, 0)])
+        self.assertEqual([t for *_, t in times.labels], ["0", "1", "2", "3", "5", "8", "13"])
+
+    def test_old_record_keeps_its_look(self):
+        points = [["2024-01-01", 1.0], ["2024-01-02", 2.0]]
+        old = dr.Shape.from_dict({"kind": "rect", "points": points, "color": "#ff0000", "width": 2})
+        self.assertEqual((old.fill, old.fill_clear), ("#ff0000", 89))
+        for bad in ({"clear": 101}, {"dash": "wave"}, {"fill": "red"}, {"width": float("nan")}):
+            with self.assertRaises(ValueError):
+                dr.Shape.from_dict({"kind": "line", "points": points, **bad})
 
     def test_book_round_trip_and_broken_file_is_kept(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "drawings.json"
-            shape = dr.Shape(dr.LINE, [(D(2024, 1, 1), 1.5), (D(2024, 2, 1), 2.5)], "#ff0000", 3.0)
+            shape = dr.Shape(dr.LINE, [(D(2024, 1, 1), 1.5), (D(2024, 2, 1), 2.5)], "#ff0000", 3.0, "dot", 40)
             dr.ShapeBook(path).set("7203.T", [shape])
             book = dr.ShapeBook(path)
             self.assertEqual((book.get("7203.T"), book.get("2914.T")), ([shape], []))
@@ -130,8 +174,8 @@ class TestDrawingScreen(TestWindow):
         self.assertIsNone(chart.selected)
         self.click(240, 102.5)
         self.assertIs(chart.selected, line)
-        win.set_shape_color("#00aa00")
-        win.set_shape_width(5.0)
+        win.set_shape_style("color", "#00aa00")
+        win.set_shape_style("width", 5.0)
         self.assertEqual((line.color, line.width), ("#00aa00", 5.0))
         self.drag((240, 102.5), (230, 101.5))  # 全体を動かす
         self.assertEqual([d for d, _ in line.points], [dates[210], dates[250]])
@@ -206,6 +250,129 @@ class TestDrawingScreen(TestWindow):
         self.assertEqual(chart.pinned_index, 190)
         self.click(190, 103)
         self.assertIsNone(chart.pinned)
+
+    def escape(self):
+        QtTest.QTest.keyClick(self.win.chart, QtCore.Qt.Key.Key_Escape)
+        self.app.processEvents()
+
+    def test_escape_releases_range_and_line_before_the_order(self):
+        self.pick("2914")
+        win, chart = self.win, self.win.chart
+        chart.setFocus()
+        win.practice.start(chart.data.dates[280], 1_000_000)
+        win.practice.set_order(1, 100, "open")
+        self.click(250, 103)
+        self.drag((220, 99), (240, 99))
+        self.assertEqual((chart.selection, chart.pinned_index), ((220, 240), 250))
+        chart.set_tool(dr.LINE)
+        self.escape()
+        self.assertEqual((chart.tool, chart.selection, chart.pinned, chart.selected), ("", None, None, None))
+        self.assertFalse(chart.panes[0].pin.isVisible() or chart.panes[0].region.isVisible())
+        self.assertNotEqual(win.practice.order_side, 0)  # 1回目では注文を消さない
+        self.escape()
+        self.assertEqual(win.practice.order_side, 0)
+
+    def test_numbers_follow_the_line_only_while_it_is_in_view(self):
+        self.pick("2914")
+        chart = self.win.chart
+        dates = list(chart.data.dates)
+
+        def hover(i):
+            chart._mouse_moved(chart.panes[0], chart.price.getViewBox().mapViewToScene(QtCore.QPointF(i, 103)))
+
+        def shown(i):
+            self.assertIn(f"{dates[i]:%Y/%m/%d}", chart.info.text())
+
+        hover(230)
+        shown(230)
+        self.click(250, 103)
+        hover(230)
+        shown(250)
+        chart.price.setXRange(100, 200, padding=0)   # 線が画面の外
+        hover(150)
+        shown(150)
+        chart.price.setXRange(200, 300, padding=0)
+        shown(250)
+        chart.release()
+        hover(260)
+        shown(260)
+
+    def test_shift_magnet_keep_and_undo(self):
+        self.pick("2914")
+        win, chart, box = self.win, self.win.chart, self.win.draw_box
+        win.ribbon.setCurrentIndex(2)
+        view = chart.price.getViewBox()
+        first = chart.data.dates[220], 100.0
+        view.shift = True
+        date, price = chart._second_point(dr.LINE, first, QtCore.QPointF(260, 100.2))
+        self.assertAlmostEqual(price, 100.0)          # ほぼ水平なら水平になる
+        date, price = chart._second_point(dr.RECT, first, QtCore.QPointF(240, 104))
+        (x0, y0), (x1, y1) = chart._pixels(220, 100.0), chart._pixels(240, price)
+        self.assertAlmostEqual(abs(x1 - x0), abs(y1 - y0), places=3)
+        view.shift = False
+
+        box.magnet.setChecked(True)
+        high = float(chart.data.high[250])
+        self.assertEqual(chart._point(QtCore.QPointF(250, high + 0.01))[1], high)
+        box.keep.setChecked(True)
+        box.tools[dr.HLINE].click()
+        self.click(230, 101)
+        self.click(230, 103)
+        self.assertEqual((len(chart.shapes), chart.tool), (2, dr.HLINE))
+        self.escape()
+        chart._select(chart.shapes[0])
+        win.copy_shape()
+        self.assertEqual(len(chart.shapes), 3)
+        box.price.setValue(99.5)
+        self.assertEqual(chart.selected.points[0][1], 99.5)
+        for left in (3, 2, 1, 0):
+            win.undo_shapes()
+            self.assertEqual(len(chart.shapes), left)
+        self.assertFalse(chart.undo_shapes())
+        self.assertEqual(win.shape_book.get("2914.T"), [])
+
+    def test_style_controls_match_the_shape(self):
+        self.pick("2914")
+        win, chart, box = self.win, self.win.chart, self.win.draw_box
+        win.ribbon.setCurrentIndex(2)
+        box.tools[dr.RECT].click()
+        self.assertTrue(box.rows["fill"].isVisible())
+        self.assertFalse(box.rows["head"].isVisible())
+        box.filled.setChecked(True)
+        win.set_shape_style("fill", "#ffcc00")
+        box.fill_slider.setValue(35)
+        box.dash.setCurrentIndex(box.dash.findData("dot"))
+        self.drag((220, 100), (260, 105))
+        rect = chart.shapes[0]
+        self.assertEqual((rect.color, rect.fill, rect.fill_clear, rect.dash), (dr.DEFAULT_COLOR, "#ffcc00", 35, "dot"))
+        saved = win.shape_book.path.read_text(encoding="utf-8")
+        box.clear_slider.setSliderDown(True)          # つまみの途中は表示だけ変える
+        box.clear_slider.setSliderPosition(60)
+        self.assertEqual(rect.clear, 60)
+        self.assertEqual(win.shape_book.path.read_text(encoding="utf-8"), saved)
+        box.clear_slider.setSliderDown(False)
+        self.assertEqual(dr.ShapeBook(win.shape_book.path).get("2914.T")[0].clear, 60)
+
+        box.tools[dr.ARROW].click()
+        self.assertTrue(box.rows["head"].isVisible())
+        box.head_length.setValue(40)
+        self.drag((225, 101), (240, 104))
+        self.assertEqual((chart.selected.kind, chart.selected.head_length), (dr.ARROW, 40))
+        self.assertEqual(rect.head_length, 16)        # 選んでいない図形は変えない
+        self.assertEqual(win._load_style()["head_length"], 40)
+
+        chart.ask_text = lambda text: "上値\n抵抗線"
+        box.tools[dr.TEXT].click()
+        self.click(250, 102)
+        self.assertEqual(chart.selected.text, "上値\n抵抗線")
+        for kind in dr.KINDS:                         # どの道具でも描けて、箱が画面に収まる
+            count = len(chart.shapes)
+            box.tools[kind].click()
+            (self.click if kind in dr.ONE_POINT else self.drag)(
+                *((255, 101) if kind in dr.ONE_POINT else ((230, 101), (250, 104))))
+            self.assertEqual(len(chart.shapes), count + 1, kind)
+            self.assertEqual(chart.selected.kind, kind)
+        self.win.chart.grab()
 
     def test_drawing_box_follows_the_tab(self):
         self.pick("2914")
