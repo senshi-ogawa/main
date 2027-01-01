@@ -11,12 +11,14 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import __version__
 from .. import indicators as ind
+from ..analysis import analyze
 from ..chart_data import PERIODS, ChartData, price_decimals, search_symbols
 from ..data.fetch import JST
 from ..data.store import PriceStore, Symbol
 from .chart import ChartView
 from .help_text import HELP
 from .action_box import ActionBox
+from .analysis_dialog import AnalysisDialog
 from .indicator_dialog import IndicatorDialog
 from .practice_controller import PracticeController
 from .ribbon import Ribbon
@@ -56,6 +58,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.chart.indicators = self._load_indicators()
         self.practice = PracticeController(self)
         self._build_action_box()
+        self.analysis: Optional[AnalysisDialog] = None
         self._build_top()
         self._build_center()
         self._build_symbol_dock()
@@ -245,10 +248,31 @@ class MainWindow(QtWidgets.QMainWindow):
         title = menu.addAction(f"{date.year}年{date.month}月{date.day}日（{'月火水木金土日'[date.weekday()]}）")
         title.setEnabled(False)
         menu.addSeparator()
+        text = f"分析（選択中の{self.chart.selection_text.split('本')[0]}本）" if self.chart.selection \
+            else "分析（先に左ドラッグで範囲を選んでください）"
+        menu.addAction(text, self.analyze_selection).setEnabled(self.chart.selection is not None)
+        menu.addSeparator()
         menu.addAction("ここを練習開始日とする", lambda: practice.start_at(date))
         menu.addAction("架空資金の入金…", practice.ask_funds)
         menu.addAction("取引終了", practice.ask_end).setEnabled(practice.active)
         return menu
+
+    def analyze_selection(self) -> None:
+        """選択した範囲に近いテクニカル分析の手法を探して見せる。"""
+        if not self.chart.selection or not self.chart.data:
+            return
+        self.close_analysis()
+        result = analyze(self.chart.data, *self.chart.selection)
+        title = f"{self.current.code} {self.current.name}"
+        dialog = self.analysis = AnalysisDialog(result, title, self.chart, self)
+        corner = self.mapToGlobal(QtCore.QPoint(self.width() - dialog.width() - 12, 90))
+        dialog.move(corner)  # チャートが隠れないように右側へ
+        dialog.show()
+
+    def close_analysis(self) -> None:
+        if self.analysis is not None:
+            self.analysis.close()
+            self.analysis = None
 
     def _pick_selection_color(self) -> None:
         color = QtWidgets.QColorDialog.getColor(
@@ -388,6 +412,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _show(self, symbol: Symbol, keep_width: bool = False) -> None:
         self.current = symbol
+        self.close_analysis()  # チャートが変わると結果と合わなくなる
         cutoff = self.practice.cutoff()
         data = ChartData.from_bars(self.store.bars(symbol.symbol, end=cutoff))
         self.chart.set_notes(*self.practice.notes(symbol), self.practice.memo_mode)
