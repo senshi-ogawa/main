@@ -1,4 +1,4 @@
-"""練習中にチャートの上に出る、大きな操作ボタンの箱。一番上に含み損益、一番下に保有中の建玉を出す。
+"""練習中にチャートの上に出る、大きな操作ボタンの箱。一番上に全体の損益と含み損益、一番下に保有中の建玉を出す。
 
 「買う」「売る」を押すと、箱の下の方に続きの選択肢や株数の欄が出る。
 選んだ内容は注文になり、「1日進める」で次の日の始値で約定する。
@@ -137,10 +137,12 @@ class ActionBox(FloatingBox):
     def __init__(self, parent: QtWidgets.QWidget, practice) -> None:
         super().__init__(parent, "actions", "練習の操作")
         self.practice = practice
-        self.gain = QtWidgets.QLabel()
-        self.gain.setTextFormat(QtCore.Qt.TextFormat.RichText)
-        self.gain.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        self.gain.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.total, self.gain = QtWidgets.QLabel(), QtWidgets.QLabel()
+        for label in (self.total, self.gain):
+            label.setTextFormat(QtCore.Qt.TextFormat.RichText)
+            label.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+            label.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.show_total(0)
         self.show_gain(None)
         grid = QtWidgets.QGridLayout()
         grid.setSpacing(8)
@@ -165,13 +167,18 @@ class ActionBox(FloatingBox):
         self.finish = _button("練習を終了する")
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(10, 6, 10, 10)
+        layout.setSpacing(6)
+        layout.addWidget(self.total)
         layout.addWidget(self.gain)
         layout.addWidget(self.title)
         layout.addLayout(grid)
         layout.addLayout(self.area)
         layout.addWidget(self.order)
-        layout.addWidget(self.cancel)
-        layout.addWidget(self.finish)
+        ends = QtWidgets.QHBoxLayout()  # 横に並べて、建玉を出す場所を空ける
+        ends.setSpacing(8)
+        ends.addWidget(self.cancel, 1)
+        ends.addWidget(self.finish, 1)
+        layout.addLayout(ends)
         self.held = Holdings()
         layout.addWidget(self.held)
         self.page = ""
@@ -181,12 +188,19 @@ class ActionBox(FloatingBox):
 
     def show_gain(self, value: Optional[float], percent: float = 0.0) -> None:
         """含み損益。保有がなければ value は None。"""
-        amount = round(value or 0)
+        name = "含み損" if round(value or 0) < 0 else "含み益"
+        self._show_money(self.gain, name, "保有なし" if value is None else f"{percent:+.2%}", value or 0)
+
+    def show_total(self, value: float, percent: float = 0.0) -> None:
+        """練習を始めてからの損益。確定した分と含み損益の合計で、percent は入金額に対する割合。"""
+        self._show_money(self.total, "全体の損益", f"{percent:+.2%}", value)
+
+    @staticmethod
+    def _show_money(label: QtWidgets.QLabel, name: str, note: str, value: float) -> None:
+        amount = round(value)
         color = GAIN if amount > 0 else LOSS if amount < 0 else EVEN
-        name = "含み損" if amount < 0 else "含み益"
-        note = "保有なし" if value is None else f"{percent:+.2%}"
         number = f"{amount:+,}" if amount else "0"
-        self.gain.setText(
+        label.setText(
             f"<span style='color:#333; font-size:14px; font-weight:bold;'>{name}</span>"
             f"<span style='color:{color}; font-size:14px;'>　{note}</span><br>"
             f"<span style='color:{color}; font-size:32px; font-weight:800;'>{number}円</span>")
