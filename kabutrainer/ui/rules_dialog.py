@@ -8,13 +8,14 @@ from PySide6 import QtCore, QtWidgets
 from ..rules import KINDS, OPERANDS, OPS, Rule, Rulebook
 
 
-class _Operand(QtWidgets.QWidget):
+class Operand(QtWidgets.QWidget):
     """比べるものと、その日数や数値。"""
 
-    def __init__(self, initial: str) -> None:
+    def __init__(self, initial: str, choices: dict = OPERANDS) -> None:
         super().__init__()
+        self.choices = choices
         self.kind = QtWidgets.QComboBox()
-        for key, (label, _unit, _default) in OPERANDS.items():
+        for key, (label, _unit, _default) in choices.items():
             self.kind.addItem(label, key)
         self.number = QtWidgets.QDoubleSpinBox()
         self.number.setRange(-1e9, 1e9)
@@ -28,7 +29,7 @@ class _Operand(QtWidgets.QWidget):
         self._changed()
 
     def _changed(self) -> None:
-        _label, unit, default = OPERANDS[self.kind.currentData()]
+        _label, unit, default = self.choices[self.kind.currentData()]
         self.number.setVisible(bool(unit))
         self.number.setDecimals(0 if unit == "日" else 2)
         self.number.setSuffix(" 日" if unit == "日" else "")
@@ -36,7 +37,13 @@ class _Operand(QtWidgets.QWidget):
 
     def value(self):
         key = self.kind.currentData()
-        return key, self.number.value() if OPERANDS[key][1] else 0
+        return key, self.number.value() if self.choices[key][1] else 0
+
+    def load(self, key: str, n: float) -> None:
+        self.kind.setCurrentIndex(self.kind.findData(key))
+        self._changed()
+        if self.choices[key][1]:
+            self.number.setValue(n)
 
 
 class RulesDialog(QtWidgets.QDialog):
@@ -56,8 +63,8 @@ class RulesDialog(QtWidgets.QDialog):
         self.kind = QtWidgets.QComboBox()
         for key, (label, _cond) in KINDS.items():
             self.kind.addItem(label, key)
-        self.left = _Operand("close")
-        self.right = _Operand("sma")
+        self.left = Operand("close")
+        self.right = Operand("sma")
         self.op = QtWidgets.QComboBox()
         for key, label in OPS.items():
             self.op.addItem(label, key)

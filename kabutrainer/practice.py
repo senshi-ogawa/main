@@ -143,6 +143,7 @@ class Session:
     ended: str = ""         # 取引終了日
     final_price: float = 0.0
     final_rate: float = 1.0
+    method: str = ""        # 使っている手法の型の id
     undone: int = 0         # 「1日戻る」を使った回数
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     version: int = FORMAT_VERSION
@@ -433,6 +434,9 @@ def export_text(session: Session, bars: Sequence[Bar], costs: Costs,
         if book.text.strip():
             lines += [book.text.strip()]
         lines += [f"- {t}（条件式）" for t in active] + [""]
+    method = book.find_method(session.method)
+    if method:
+        lines += ["## 手法の型", method.as_text(), ""]
     lines += ["## 日ごとの判断"]
     for d in session.days:
         text = f"{d.date} {d.action}"

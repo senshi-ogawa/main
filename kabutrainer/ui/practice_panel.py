@@ -30,10 +30,11 @@ class PracticePanel(QtWidgets.QWidget):
         self.next = _button("次の日へ (→)")
         self.end = _button("取引を終了")
         self.history = QtWidgets.QTreeWidget()
-        self.history.setHeaderLabels(["判断日", "判断", "数量", "約定価格", "ルール", "理由・結果"])
+        self.history.setHeaderLabels(["判断日", "判断", "数量", "約定価格", "ルール", "理由・結果", "手法の型"])
         self.history.setRootIsDecorated(False)
+        self.history.header().moveSection(6, 5)
         self.history.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
-        for col, width in enumerate((68, 74, 40, 58, 72)):
+        for col, width in enumerate((68, 74, 40, 58, 72, 120, 72)):
             self.history.setColumnWidth(col, width)
 
         self.position = QtWidgets.QLabel()
@@ -50,7 +51,20 @@ class PracticePanel(QtWidgets.QWidget):
         self.tabs = QtWidgets.QTabWidget()
         self.tabs.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)  # 矢印キーは次の日へ進むのに使う
         self.tabs.tabBar().setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
-        self.tabs.addTab(scroll, "建玉と助言")
+        self.method = QtWidgets.QComboBox()
+        self.method.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        self.edit_method = _button("型を編集")
+        pick = QtWidgets.QHBoxLayout()
+        pick.addWidget(QtWidgets.QLabel("手法の型"))
+        pick.addWidget(self.method, 1)
+        pick.addWidget(self.edit_method)
+        page = QtWidgets.QWidget()
+        inside = QtWidgets.QVBoxLayout(page)
+        inside.setContentsMargins(0, 2, 0, 0)
+        inside.setSpacing(2)
+        inside.addLayout(pick)
+        inside.addWidget(scroll, 1)
+        self.tabs.addTab(page, "建玉と助言")
         self.tabs.addTab(self.history, "売買の履歴")
 
         choose = QtWidgets.QHBoxLayout()

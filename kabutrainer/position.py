@@ -10,8 +10,7 @@ from dataclasses import dataclass, field
 from typing import List, Optional
 
 from .practice import Costs, Day, Session
-
-STEPS = ("買う", "売りで守る", "売りを主に", "買い戻す", "買い増す", "全部売る")
+from .rules import STEPS
 
 
 @dataclass
@@ -51,14 +50,28 @@ def _history(session: Session, costs: Costs) -> tuple:
     long = short = 0
     for day in sorted((d for d in session.days if d.order and not d.rejected), key=lambda d: d.fill_date):
         a = session.account(costs, day.fill_date)
-        was_long, was_short, long, short = long, short, a.side(1)[0], a.side(-1)[0]
-        if not long and not short:
-            covered = added = False
-        elif short < was_short:
-            covered, added = True, False
-        elif covered and long > was_long:
-            added = True
+        now = a.side(1)[0], a.side(-1)[0]
+        covered, added = progress(covered, added, (long, short), now)
+        long, short = now
     return covered, added
+
+
+def progress(covered: bool, added: bool, before: tuple, after: tuple) -> tuple:
+    """1回の約定の後の (買い戻したか, 買い増したか)。before と after は (買い, 売り) の数量。"""
+    if not any(after):
+        return False, False
+    if after[1] < before[1]:
+        return True, False
+    return covered, added or covered and after[0] > before[0]
+
+
+def step_of(long: int, short: int, profit: float, covered: bool, added: bool) -> int:
+    """STEPS の番号 (1〜)。建玉がなければ 0。"""
+    if short:
+        return 3 if short > long else 2
+    if not long:
+        return 0
+    return (6 if profit > 0 else 5 if added else 4) if covered else 1
 
 
 def read(session: Session, price: float, rate: float, costs: Costs) -> View:
@@ -69,14 +82,7 @@ def read(session: Session, price: float, rate: float, costs: Costs) -> View:
     net = long - short
     level = _break_even(price, rate, profit, net)
     covered, added = _history(session, costs)
-    if long and short:
-        step = 3 if short > long else 2
-    elif short:
-        step = 3
-    elif long:
-        step = (6 if profit > 0 else 5 if added else 4) if covered else 1
-    else:
-        step = 0
+    step = step_of(long, short, profit, covered, added)
     view = View(long, long_avg, short, short_avg, profit, a.realized - a.fees - a.tax, level, step, "")
     view.title, view.advice = _advice(session, view, price, rate)
     return view
@@ -145,8 +151,9 @@ def preview(session: Session, order: int, mode: str, lots: Optional[list], price
     return read(s, price, rate, costs)
 
 
-def to_html(session: Session, view: View, after: Optional[View] = None, note: str = "") -> str:
-    """練習パネルに出す文章。after は、入力中の注文が約定した場合。"""
+def to_html(session: Session, view: View, after: Optional[View] = None, note: str = "",
+            method: str = "") -> str:
+    """練習パネルに出す文章。after は入力中の注文が約定した場合、method は手法の型の合図。"""
     u = "通貨" if session.fx else "株"
 
     def side(qty: int, avg: float) -> str:
@@ -175,6 +182,7 @@ def to_html(session: Session, view: View, after: Optional[View] = None, note: st
     if after is not None:
         html += ("<p style='margin:0 0 3px 0; color:#8a5a00;'><b>この注文が今日の終値で約定すると</b><br>"
                  f"差し引き {net(view)} → {net(after)}、損益ゼロの株価 {level(view)} → {level(after)}</p>")
+    html += method
     html += "".join(f"<p style='margin:0 0 3px 0;'>・{line}</p>" for line in view.advice) + table
     if note:
         html += f"<p style='margin:4px 0 0 0; color:#555;'>{note}</p>"

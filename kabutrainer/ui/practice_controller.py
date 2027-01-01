@@ -14,6 +14,7 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import indicators as ind
+from .. import method as md
 from .. import position as ps
 from .. import practice as pr
 from .. import rules as rl
@@ -21,6 +22,7 @@ from ..data.store import Symbol
 from ..drawings import ShapeBook
 from .balloon import Balloon
 from .costs_dialog import CostsDialog
+from .method_dialog import MethodDialog
 from .notes_dialog import NotesDialog
 from .practice_panel import PracticePanel
 from .rules_dialog import RulesDialog
@@ -41,6 +43,7 @@ class PracticeController(QtCore.QObject):
         self.book_file = data / "rulebook.json"
         self.book = rl.load_rulebook(self.book_file)
         self.balloon = Balloon()
+        self.method_days: dict = {}  # 日ごとの、手法の型と違うところ
         self.rule_mode = "表示"
         self.session: Optional[pr.Session] = self.files.current()
         self.order_side = 0  # +1 買い / -1 売り
@@ -49,6 +52,8 @@ class PracticeController(QtCore.QObject):
         self.order_mode = ""  # open 新規 / close 決済 / 空はキー操作
         self.next_amount: Optional[int] = None  # 次に始める練習の資金
         p = self.panel = PracticePanel()
+        p.method.activated.connect(lambda _: self.choose_method(p.method.currentData()))
+        p.edit_method.clicked.connect(self.edit_methods)
         p.buy.clicked.connect(lambda: self.add_order(1))
         p.sell.clicked.connect(lambda: self.window.open_action("sell"))
         p.nothing.clicked.connect(self.clear_order)
@@ -111,7 +116,7 @@ class PracticeController(QtCore.QObject):
         self.rate(first.date, symbol=symbol.symbol)
         day = first.date.isoformat()
         session = pr.Session(symbol.symbol, symbol.code, symbol.name, symbol.kind, symbol.unit,
-                             start=day, current=day)
+                             start=day, current=day, method=self.book.method)
         session.deposit(amount)
         self.files.save(session)
         self._open(session, keep_width)
@@ -279,20 +284,49 @@ class PracticeController(QtCore.QObject):
         s = self.session
         if s is None:
             return
-        view, after, note = self._view(), None, ""
+        view, after, note, method = self._view(), None, "", ""
         if s.ended:
             view.advice = ["この練習は終わっています。"]
         else:
             order = self.order_side * self.panel.quantity.value()
             if order and not self._order_warning():
                 after = ps.preview(s, order, self.order_mode, self.order_lots, *self.latest_price(), self.costs)
-            bars = self.store.bars(s.symbol, end=s.current_date)[-25:]
-            close = np.array([b.close for b in bars])
+            bars = self.store.bars(s.symbol, end=s.current_date)
+            close = np.array([b.close for b in bars[-25:]])
             facts = [f"{n}日線より{'上' if close[-1] > line else '下' if close[-1] < line else '同じ'}"
                      for n in (5, 25) if len(close) >= n for line in [ind.sma(close, n)[-1]]]
             if facts:
                 note = f"参考：今日の終値は、{'、'.join(facts)}です。"
-        self.panel.position.setText(ps.to_html(s, view, after, note))
+            chosen = self.book.find_method(s.method)
+            if chosen:
+                result = md.review(s, bars, self.costs, chosen, order, self.order_mode, self.rate, history=False)
+                method = md.to_html(chosen, result, order, "通貨" if s.fx else "株")
+        if self.method_days:
+            kept = sum(not broken for broken in self.method_days.values())
+            note += f"{'<br>' if note else ''}型どおりだった日：{len(self.method_days)}日のうち{kept}日"
+        self.panel.position.setText(ps.to_html(s, view, after, note, method))
+
+    def _show_methods(self) -> None:
+        """選べる型の一覧。練習中はその練習の型、練習していなければ次に使う型を選んでおく。"""
+        box = self.panel.method
+        box.clear()
+        box.addItem("使わない", "")
+        for m in self.book.methods:
+            box.addItem(m.name, m.id)
+        box.setCurrentIndex(max(0, box.findData(self.session.method if self.session else self.book.method)))
+
+    def choose_method(self, key: str) -> None:
+        self.book.method = key
+        if self.session is not None:
+            self.session.method = key
+            self.files.save(self.session)
+        self.save_book()
+
+    def edit_methods(self) -> None:
+        dialog = MethodDialog(self.book.methods, self.panel.method.currentData() or "", self.window)
+        if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
+            self.book.methods = dialog.methods
+            self.save_book()
 
     def _fill_time(self) -> str:
         """注文が約定する時。日付だけを見せ、先の株価は見せない。"""
@@ -422,6 +456,8 @@ class PracticeController(QtCore.QObject):
         for w in (p.buy, p.sell, p.nothing, p.quantity, p.memo, p.next, p.end):
             w.setEnabled(self.active)
         p.history.clear()
+        self.method_days = {}
+        self._show_methods()
         if s is None:
             p.rule_label.clear()
             p.summary.setText("始めたい日のローソク足を右クリックして「ここを練習開始日とする」を選んでください。")
@@ -449,6 +485,10 @@ class PracticeController(QtCore.QObject):
             self.window.chart.set_level(self.break_even(self.window.current))
         judged = self._judge() if self.rule_mode != "非表示" else {}
         p.history.setColumnHidden(4, not judged)
+        chosen = self.book.find_method(s.method)
+        if chosen and s.days:
+            self.method_days = md.review(s, bars, self.costs, chosen, rate=self.rate).days
+        p.history.setColumnHidden(6, not self.method_days)
         for d in reversed(s.days):
             price_text = f"{d.price:,.5g}" if d.order and not d.rejected else ""
             note = "／".join(t for t in (d.memo, d.rejected) if t)
@@ -460,7 +500,11 @@ class PracticeController(QtCore.QObject):
                 tip = "\n".join(broken) or rl.OK
             row = QtWidgets.QTreeWidgetItem(
                 [d.date[2:].replace("-", "/"), d.action,
-                 f"{abs(d.order):,}" if d.order else "", price_text, mark, note])
+                 f"{abs(d.order):,}" if d.order else "", price_text, mark, note, ""])
+            if d.date in self.method_days:
+                off = self.method_days[d.date]
+                row.setText(6, "違う" if off else "型どおり")
+                row.setToolTip(6, "\n".join(off) or "型どおり")
             row.setToolTip(4, tip)
             row.setToolTip(5, note)
             p.history.addTopLevelItem(row)
