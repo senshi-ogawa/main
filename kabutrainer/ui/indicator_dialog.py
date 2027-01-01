@@ -1,10 +1,10 @@
-"""指標の数値・色・太さを変える画面。OK を押すまで元の設定は変えない。"""
+"""指標の数値・色・太さを変え、移動平均線を足し引きする画面。OK を押すまで元の設定は変えない。"""
 from __future__ import annotations
 
 import copy
 from typing import List
 
-from PySide6 import QtGui, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import indicators as ind
 
@@ -18,11 +18,21 @@ class IndicatorDialog(QtWidgets.QDialog):
 
         self.list = QtWidgets.QListWidget()
         self.list.currentRowChanged.connect(self._show)
-        remove = QtWidgets.QPushButton("この指標を削除")
-        remove.clicked.connect(self.remove_current)
+        self.add = QtWidgets.QPushButton("移動平均線を追加")
+        menu = QtWidgets.QMenu(self.add)
+        for key in ind.AVERAGES:
+            menu.addAction(ind.SPECS[key].label, lambda k=key: self.add_average(k))
+        self.add.setMenu(menu)
+        self.remove = QtWidgets.QPushButton()
+        self.remove.clicked.connect(self.remove_current)
+        self.count = QtWidgets.QLabel()
+        for b in (self.add, self.remove):
+            b.setAutoDefault(False)
         left = QtWidgets.QVBoxLayout()
         left.addWidget(self.list)
-        left.addWidget(remove)
+        left.addWidget(self.count)
+        left.addWidget(self.add)
+        left.addWidget(self.remove)
 
         self.form_box = QtWidgets.QScrollArea()
         self.form_box.setWidgetResizable(True)
@@ -32,6 +42,7 @@ class IndicatorDialog(QtWidgets.QDialog):
         buttons = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.StandardButton.Ok
             | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Cancel).setText("キャンセル")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout = QtWidgets.QVBoxLayout(self)
@@ -41,8 +52,21 @@ class IndicatorDialog(QtWidgets.QDialog):
 
     def _fill(self, row: int) -> None:
         self.list.clear()
-        self.list.addItems([i.title for i in self.items])
+        for item in self.items:
+            self.list.addItem(QtWidgets.QListWidgetItem(self._icon(item.colors[0]), item.title))
+        lines = len(ind.averages(self.items))
+        self.count.setText(f"移動平均線：{lines}本（最大{ind.MAX_AVERAGES}本）")
+        self.add.setEnabled(lines < ind.MAX_AVERAGES)
         self.list.setCurrentRow(min(row, len(self.items) - 1))
+
+    def add_average(self, key: str) -> None:
+        """今ある移動平均線のすぐ下に1本足して、選んだ状態にする。"""
+        new = ind.new_average(self.items, key)
+        if new is None:
+            return
+        row = max((n + 1 for n, i in enumerate(self.items) if i.key in ind.AVERAGES), default=0)
+        self.items.insert(row, new)
+        self._fill(row)
 
     def remove_current(self) -> None:
         row = self.list.currentRow()
@@ -53,6 +77,9 @@ class IndicatorDialog(QtWidgets.QDialog):
     def _show(self, row: int) -> None:
         page = QtWidgets.QWidget()
         form = QtWidgets.QFormLayout(page)
+        average = 0 <= row < len(self.items) and self.items[row].key in ind.AVERAGES
+        self.remove.setText("この移動平均線を削除" if average else "この指標を削除")
+        self.remove.setEnabled(0 <= row < len(self.items))
         if 0 <= row < len(self.items):
             item = self.items[row]
             for p in item.spec.params:
@@ -85,14 +112,20 @@ class IndicatorDialog(QtWidgets.QDialog):
             current.setText(item.title)
 
     @staticmethod
-    def _paint(button: QtWidgets.QPushButton, color: str) -> None:
+    def _icon(color: str) -> QtGui.QIcon:
         pix = QtGui.QPixmap(36, 14)
         pix.fill(QtGui.QColor(color))
-        button.setIcon(QtGui.QIcon(pix))
-        button.setIconSize(pix.size())
+        return QtGui.QIcon(pix)
+
+    def _paint(self, button: QtWidgets.QPushButton, color: str) -> None:
+        button.setIcon(self._icon(color))
+        button.setIconSize(QtCore.QSize(36, 14))
 
     def _pick(self, item: ind.Indicator, n: int, button) -> None:
         color = QtWidgets.QColorDialog.getColor(QtGui.QColor(item.colors[n]), self)
         if color.isValid():
             item.colors[n] = color.name()
             self._paint(button, color.name())
+            current = self.list.currentItem()
+            if current and n == 0:
+                current.setIcon(self._icon(color.name()))

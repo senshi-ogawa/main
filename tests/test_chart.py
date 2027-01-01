@@ -215,6 +215,31 @@ class TestWindow(unittest.TestCase):
         dialog.remove_current()
         self.assertEqual(len(dialog.items), len(self.win.chart.indicators) - 1)
 
+    def test_dialog_adds_and_removes_moving_averages(self):
+        dialog = IndicatorDialog(self.win.chart.indicators)
+        dialog.add_average("ema")
+        new = dialog.items[dialog.list.currentRow()]
+        self.assertEqual((dialog.list.currentRow(), new.key, new.title), (3, "ema", "EMA 10"))
+        self.assertEqual(dialog.remove.text(), "この移動平均線を削除")
+        for _ in range(9):
+            dialog.add_average("sma")
+        lines = ind.averages(dialog.items)
+        self.assertEqual(len(lines), 10)
+        self.assertEqual(len({i.colors[0] for i in lines}), 10)
+        self.assertEqual(len({i.params["period"] for i in lines}), 10)
+        self.assertFalse(dialog.add.isEnabled())
+        dialog.list.setCurrentRow(3)
+        dialog.remove_current()
+        self.assertTrue(dialog.add.isEnabled())
+        self.assertNotIn(new, dialog.items)
+        self.assertEqual(len(ind.averages(self.win.chart.indicators)), 3)  # OK までは変えない
+        while dialog.items:
+            dialog.remove_current()
+        self.assertFalse(dialog.remove.isEnabled())
+        dialog.add_average("sma")
+        self.win.set_indicators(dialog.items)
+        self.assertEqual([i.title for i in self.win.chart.indicators], ["SMA 5"])
+
     def test_stale_symbol_only_is_refreshed(self):
         self.assertTrue(self.win.needs_refresh(JT))
         with PriceStore(self.win.db) as s:

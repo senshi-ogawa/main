@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
@@ -246,6 +246,25 @@ AVERAGES = ("sma", "ema", "wma")  # 移動平均線は合わせて MAX_AVERAGES 
 MAX_AVERAGES = 10
 AVERAGE_COLORS = ("#e08a00", "#2c9a57", "#8a4fc0", "#d6303a", "#1f6fc4",
                   "#008b8b", "#a0522d", "#c71585", "#556b2f", "#444444")
+
+
+AVERAGE_PERIODS = (5, 25, 75, 10, 50, 100, 200, 20, 150, 300)
+
+
+def averages(items: Sequence[Indicator]) -> List[Indicator]:
+    return [i for i in items if i.key in AVERAGES]
+
+
+def new_average(items: Sequence[Indicator], key: str) -> Optional[Indicator]:
+    """items にまだない日数と色の移動平均線。上限の本数に達していれば None。"""
+    lines = averages(items)
+    if len(lines) >= MAX_AVERAGES:
+        return None
+    periods = {int(i.params["period"]) for i in lines}
+    colors = {i.colors[0] for i in lines}
+    new = Indicator.new(key, period=next((p for p in AVERAGE_PERIODS if p not in periods), 25))
+    new.colors = [next((c for c in AVERAGE_COLORS if c not in colors), new.colors[0])]
+    return new
 
 
 def defaults() -> List[Indicator]:

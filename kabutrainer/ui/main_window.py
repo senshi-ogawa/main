@@ -338,15 +338,12 @@ class MainWindow(QtWidgets.QMainWindow):
             json.dumps([i.to_dict() for i in items], ensure_ascii=False, indent=1), encoding="utf-8")
 
     def add_indicator(self, key: str) -> None:
-        new = ind.Indicator.new(key)
-        if key in ind.AVERAGES:
-            averages = [i for i in self.chart.indicators if i.key in ind.AVERAGES]
-            if len(averages) >= ind.MAX_AVERAGES:
-                self.status.setText(f"移動平均線は合計{ind.MAX_AVERAGES}本までです。")
-                QtWidgets.QMessageBox.information(self, "指標", self.status.text())
-                return
-            used = {i.colors[0] for i in averages}
-            new.colors = [next((c for c in ind.AVERAGE_COLORS if c not in used), new.colors[0])]
+        new = ind.new_average(self.chart.indicators, key) if key in ind.AVERAGES \
+            else ind.Indicator.new(key)
+        if new is None:
+            self.status.setText(f"移動平均線は合計{ind.MAX_AVERAGES}本までです。")
+            QtWidgets.QMessageBox.information(self, "指標", self.status.text())
+            return
         self.set_indicators(self.chart.indicators + [new])
 
     def _edit_indicators(self) -> None:
