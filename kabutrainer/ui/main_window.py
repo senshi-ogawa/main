@@ -24,7 +24,10 @@ from .draw_box import DrawBox
 from .fetch_dialog import FetchDialog, duration
 from .flow import BarDock, FlowBox
 from .help_text import HELP
+from .. import ask_ai
+from ..practice_file import default_folder
 from .action_box import ActionBox
+from .ask_ai_dialog import AskAiDialog
 from .analysis_dialog import AnalysisDialog
 from .indicator_dialog import IndicatorDialog
 from .practice_controller import MEMO_MODES, RULE_MODES, PracticeController
@@ -143,6 +146,7 @@ class MainWindow(QtWidgets.QMainWindow):
             r.add_button(page, text, action)
         QtGui.QShortcut(QtGui.QKeySequence(QtGui.QKeySequence.StandardKey.Save), self,
                         lambda: self.documents.ask_save())
+        QtGui.QShortcut(QtGui.QKeySequence("Ctrl+Shift+S"), self, self.ask_ai)  # Mac では ⌘⇧S
         self.update_button = r.add_button(page, "株価データの更新", self._toggle_update)
         practice = self.practice
         r.add_button(page, "記録ファイルの保存", practice.export_record)
@@ -198,6 +202,7 @@ class MainWindow(QtWidgets.QMainWindow):
         page = r.add_page("ノート")
         r.add_button(page, "手法の型", practice.edit_methods)
         r.add_button(page, "手法の文章（AI用）", practice.show_method_text)
+        r.add_button(page, "撮影してAIに聞く", self.ask_ai)
         r.add_button(page, "取引ルール", practice.edit_rules)
         r.add_button(page, "取引のコツ帳", practice.edit_notes)
         page = r.add_page("設定")
@@ -448,6 +453,32 @@ class MainWindow(QtWidgets.QMainWindow):
     def set_show_stalls(self, on: bool) -> None:
         self.chart.set_show_stalls(on)
         self.settings.setValue("show_stalls", "true" if on else "false")
+
+    def ask_ai(self) -> None:
+        """今のチャートを撮り、質問文と一緒にAIへ渡す画面を開く。"""
+        dialog = self.ai_dialog()
+        if dialog is None:
+            self.practice.warn("先に、チャートに出す銘柄を選んでください。")
+        else:
+            dialog.exec()
+
+    def ai_dialog(self) -> Optional[AskAiDialog]:
+        chart, practice, symbol = self.chart, self.practice, self.current
+        if symbol is None or not chart.data:
+            return None
+        s = practice.session
+        practicing = practice.active and s.symbol == symbol.symbol
+
+        def make(chosen, extra, hidden, numbers, position) -> str:
+            held, method = "", None
+            if practicing and position:
+                held = ask_ai.holdings(s, practice.costs, *practice.latest_price(), hidden)
+                method = practice.book.find_method(s.method)
+            return ask_ai.write(chart.data, f"{symbol.code} {symbol.name}", chart.decimals, chosen, extra, hidden,
+                                numbers, held, method)
+
+        name = f"{symbol.code} {symbol.name} {chart.data.dates[-1]}"
+        return AskAiDialog(default_folder() / "スクリーンショット", name, practicing, chart.shoot, make, self.settings, self)
 
     def toggle_action_box(self) -> None:
         self.action_box_wanted = not self.action_box_wanted
