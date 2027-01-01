@@ -20,6 +20,7 @@ from .. import position as ps
 from .. import practice as pr
 from .. import rules as rl
 from .. import stall
+from .. import technique as tq
 from ..chart_data import ChartData
 from ..data.store import Symbol
 from ..drawings import ShapeBook
@@ -30,6 +31,7 @@ from .method_text_dialog import MethodTextDialog
 from .notes_dialog import NotesDialog
 from .practice_panel import PracticePanel
 from .rules_dialog import RulesDialog
+from .technique_dialog import TechniqueDialog
 
 MEMO_MODES = ("全文", "T", "非表示")
 RULE_MODES = ("表示", "アイコンのみ", "非表示")
@@ -56,11 +58,14 @@ class PracticeController(QtCore.QObject):
         self.order_mode = ""  # open 新規 / close 決済 / 空はキー操作
         self.next_amount: Optional[int] = None  # 次に始める練習の資金
         p = self.panel = PracticePanel()
+        self.library = tq.Library(window.db.parent / "techniques.json")
         self.show_advice = window.settings.value("show_advice") != "false"
         p.show_advice(self.show_advice)
         p.method.activated.connect(lambda _: self.choose_method(p.method.currentData()))
         p.edit_method.clicked.connect(self.edit_methods)
         p.advice.clicked.connect(self.toggle_advice)
+        p.advice2.clicked.connect(self.toggle_advice)
+        p.techniques.clicked.connect(self.edit_techniques)
         p.buy.clicked.connect(lambda: self.add_order(1))
         p.sell.clicked.connect(lambda: self.window.open_action("sell"))
         p.nothing.clicked.connect(self.clear_order)
@@ -330,6 +335,35 @@ class PracticeController(QtCore.QObject):
         self.window.settings.setValue("show_advice", "true" if on else "false")
         self.panel.show_advice(on)
         self._show_position()
+        self.show_forecast()
+
+    # --- 節目と予想 ---
+
+    def forecast(self, data: Optional[ChartData], decimals: int) -> tuple:
+        """選んだ手法の結果を練習パネルに出し、チャートに描く線とレンジを返す。data は練習日までの株価。"""
+        label = self.panel.forecast
+        if data is None or not len(data):
+            label.setText("チャートに銘柄を出すと、節目の価格と予想レンジがここに出ます。")
+        elif not self.show_advice:
+            label.setText("助言を隠しています。「助言を出す」か A キーで戻ります。")
+        elif not self.library.active():
+            label.setText("表示する手法が選ばれていません。「手法を選ぶ・読み込む」から選べます。")
+        else:
+            result = tq.run(self.library.active(), data, decimals)
+            label.setText(tq.to_html(result, data, decimals))
+            return (tq.gathered(result.lines, tq.near_width(data)),
+                    [(r.low, r.high, r.days) for r in result.ranges])
+        return [], []
+
+    def show_forecast(self) -> None:
+        chart = self.window.chart
+        chart.set_advice(*self.forecast(chart.data, chart.decimals))
+
+    def edit_techniques(self) -> None:
+        chart = self.window.chart
+        dialog = TechniqueDialog(self.library, lambda t: tq.check(t, chart.data, chart.decimals), self.window)
+        dialog.changed.connect(self.show_forecast)
+        dialog.exec()
 
     def _show_methods(self) -> None:
         """選べる型の一覧。練習中はその練習の型、練習していなければ次に使う型を選んでおく。"""
@@ -691,6 +725,7 @@ class PracticeController(QtCore.QObject):
             data = {"sessions": [s.to_dict() for s in self.files.load_all()],
                     "rulebook": self.book.to_dict(),
                     "drawings": self.window.shape_book.to_dict(),
+                    "techniques": self.library.to_dict(),
                     "settings": {**self.window.settings_dict(), "costs": asdict(self.costs)}}
             path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
 
@@ -716,6 +751,8 @@ class PracticeController(QtCore.QObject):
                     for d in items]
         book = rl.Rulebook.from_dict(data["rulebook"]) if "rulebook" in data else None
         drawings = ShapeBook.parse(data["drawings"]) if "drawings" in data else {}
+        if "techniques" in data:
+            self.library.merge(data["techniques"])
         count = 0
         for s in sessions:
             if not self.files.exists(s.id) or overwrite(s):
