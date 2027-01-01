@@ -35,6 +35,7 @@ RIGHT_SPACE = 3          # 最新の足の右に空ける本数
 SELECTION_COLOR = "#f2c14e"
 SELECTION_ALPHA = 55
 LEVEL_COLOR = "#b06a00"    # 損益がゼロになる株価
+LEVEL_POS = 0.98           # その札の最初の位置。右端の近く
 HINT_COLOR = "#ff0a78"     # 分析で見つけた形
 HINT_GLOW = "#ffe600"      # その下に敷く明るい帯
 PIN_COLOR = "#333333"     # クリックした日に残る縦の線
@@ -127,6 +128,35 @@ class TimeViewBox(pg.ViewBox):
             ev.accept()
         else:
             super().wheelEvent(ev, axis)
+
+
+class LevelLabel(pg.InfLineLabel):
+    """横線の札。線に沿って左右にだけドラッグできる。position は 0 (左端) から 1 (右端)。"""
+
+    def __init__(self, line: pg.InfiniteLine, text: str, position: float, dropped: Callable[[float], None], **options) -> None:
+        self.dropped = dropped  # 動かし終えた位置を渡す
+        super().__init__(line, text, movable=True, position=position, **options)
+        self.setCursor(QtCore.Qt.CursorShape.SizeHorCursor)
+        self.setToolTip("左右にドラッグして動かせます")
+
+    def updatePosition(self) -> None:
+        # 端でも札が切れないように、位置に合わせて札の中の基準点をずらす
+        self.anchors = [(self.orthoPos, 1), (self.orthoPos, 0)]
+        super().updatePosition()
+
+    def mouseDragEvent(self, ev) -> None:
+        box = self.getViewBox()
+        if ev.button() != QtCore.Qt.MouseButton.LeftButton or box.drawing:  # 図形を描いている間は、描くほうを優先
+            ev.ignore()
+            return
+        ev.accept()
+        if ev.isStart():
+            self._from = self.orthoPos
+        room = box.sceneBoundingRect().width() - self.sceneBoundingRect().width()
+        moved = ev.scenePos().x() - ev.buttonDownScenePos().x()  # 縦の動きは使わない
+        self.setPosition(min(1.0, max(0.0, self._from + moved / max(room, 1.0))))
+        if ev.isFinish():
+            self.dropped(self.orthoPos)
 
 
 class CandleItem(pg.GraphicsObject):
@@ -242,6 +272,7 @@ class ChartView(QtWidgets.QWidget):
     menu_asked = QtCore.Signal(int, object)  # 右クリックした足の番号, 画面上の位置
     shapes_changed = QtCore.Signal()         # 図形を描いた・動かした・消した
     tool_changed = QtCore.Signal(str)        # 描画の道具 ("" は選択)
+    level_moved = QtCore.Signal(float)       # 「損益ゼロ」の札を動かし終えた
     shape_selected = QtCore.Signal()         # 選んでいる図形が変わった
 
     def __init__(self, parent: Optional[QtWidgets.QWidget] = None) -> None:
@@ -261,6 +292,7 @@ class ChartView(QtWidgets.QWidget):
         self.selection_label: Optional[QtWidgets.QLabel] = None
         self.level: Optional[float] = None  # 練習で全体の損益がゼロになる株価
         self.level_line: Optional[pg.InfiniteLine] = None
+        self.level_pos = LEVEL_POS          # その札の左右の位置 (0〜1)
         self.hints: list = []  # 分析の結果を示す線
         self.shapes: List[dr.Shape] = []     # 表示中の銘柄の図形
         self.selected: Optional[dr.Shape] = None
@@ -389,6 +421,15 @@ class ChartView(QtWidgets.QWidget):
         self.level = price
         self._draw_level()
 
+    def set_level_pos(self, position: float) -> None:
+        self.level_pos = min(1.0, max(0.0, position))
+        if self.level_line is not None:
+            self.level_line.label.setPosition(self.level_pos)
+
+    def _level_dropped(self, position: float) -> None:
+        self.level_pos = position
+        self.level_moved.emit(position)
+
     def _draw_level(self) -> None:
         """全体の損益がゼロになる株価の横線。縦軸の範囲は変えない。"""
         if self.level_line is not None:
@@ -397,9 +438,10 @@ class ChartView(QtWidgets.QWidget):
         if self.level is None or self.data is None:
             return
         pen = pg.mkPen(LEVEL_COLOR, width=2, style=QtCore.Qt.PenStyle.DashLine)
-        self.level_line = pg.InfiniteLine(
-            self.level, angle=0, movable=False, pen=pen, label=f"損益ゼロ {self.level:,.{self.decimals}f}",
-            labelOpts={"position": 0.98, "color": "w", "fill": pg.mkBrush(LEVEL_COLOR), "anchors": [(1, 1), (1, 0)]})
+        self.level_line = pg.InfiniteLine(self.level, angle=0, movable=False, pen=pen)
+        self.level_line.label = LevelLabel(
+            self.level_line, f"損益ゼロ {self.level:,.{self.decimals}f}", self.level_pos, self._level_dropped,
+            color="w", fill=pg.mkBrush(LEVEL_COLOR))
         self.level_line.setZValue(3)
         self.price.addItem(self.level_line, ignoreBounds=True)
 

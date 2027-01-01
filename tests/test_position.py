@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import unittest
 
+from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6.QtTest import QTest
+
 from test_practice import TestPracticeScreen, bars, session
 
 from kabutrainer import position as ps
@@ -95,6 +98,60 @@ class TestPositionScreen(TestPracticeScreen):
         self.assertIn("損益が固定されています", text())
         practice.end()
         self.assertIn("この練習は終わっています", text())
+
+    def test_level_label_moves_sideways_only(self):
+        win, practice, chart = self.win, self.win.practice, self.win.chart
+        win.resize(1300, 800)
+        win.show()
+        win.search.setText("7203")
+        win.search.returnPressed.emit()
+        practice.start(chart.data.dates[100], 1_000_000)
+        practice.set_order(1, 100, "open")
+        practice.next_day()
+        win.action_box.hide()
+        self.app.processEvents()
+
+        def rect():
+            return chart.level_line.label.sceneBoundingRect()
+
+        def drag(dx, dy):
+            view = chart.price.getViewWidget()           # 日を進めると作り直される
+            a = view.mapFromScene(rect().center())
+            target, LEFT = view.viewport(), QtCore.Qt.MouseButton.LeftButton
+            QTest.mousePress(target, LEFT, pos=a)
+            for k in (0.5, 1):
+                p = a + QtCore.QPoint(int(dx * k), int(dy * k))
+                QtWidgets.QApplication.sendEvent(target, QtGui.QMouseEvent(
+                    QtCore.QEvent.Type.MouseMove, QtCore.QPointF(p), QtCore.QPointF(target.mapToGlobal(p)),
+                    QtCore.Qt.MouseButton.NoButton, LEFT, QtCore.Qt.KeyboardModifier.NoModifier))
+                QTest.qWait(30)
+            QTest.mouseRelease(target, LEFT, pos=a + QtCore.QPoint(dx, dy))
+            self.app.processEvents()
+
+        before, level, span = rect(), chart.level, chart.price.viewRange()
+        drag(-200, 60)
+        after = rect()
+        self.assertAlmostEqual(after.x(), before.x() - 200, delta=3)     # マウスと同じだけ左へ
+        self.assertAlmostEqual(after.y(), before.y(), delta=1)           # 縦には動かない
+        self.assertEqual((chart.level_line.value(), chart.price.viewRange()), (level, span))
+        self.assertIsNone(chart.selection)                               # 範囲の選択にはならない
+        kept = chart.level_pos
+        self.assertAlmostEqual(float(win.settings.value("level_pos")), kept)
+        practice.next_day()                                              # 進めても同じ位置
+        self.assertEqual(chart.level_line.label.orthoPos, kept)
+        drag(-3000, 0)
+        box = chart.price.getViewBox().sceneBoundingRect()
+        self.assertEqual(chart.level_pos, 0)
+        self.assertGreaterEqual(rect().left(), box.left() - 2)           # 端でも切れない
+        saved = win.settings_dict()
+        win.reset_layout()
+        self.assertEqual(chart.level_line.label.orthoPos, 0.98)
+        win.apply_settings(saved)
+        self.assertEqual(chart.level_line.label.orthoPos, 0)
+        chart.set_level_pos(0.5)
+        chart.set_tool("line")                                           # 描画中は、図形を描くほうを優先
+        drag(-100, 30)
+        self.assertEqual(chart.level_pos, 0.5)
 
 
 for _name in [n for n in dir(TestPracticeScreen) if n.startswith("test_")]:
