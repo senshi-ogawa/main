@@ -18,6 +18,7 @@ from ..chart_data import PERIODS, ChartData, price_decimals, search_symbols
 from ..data.fetch import JST
 from ..data.store import PriceStore, Symbol
 from ..pattern_stats import PatternStats
+from ..practice_file import Favorites
 from .chart import ChartView
 from .draw_box import DrawBox
 from .fetch_dialog import FetchDialog, duration
@@ -26,9 +27,10 @@ from .help_text import HELP
 from .action_box import ActionBox
 from .analysis_dialog import AnalysisDialog
 from .indicator_dialog import IndicatorDialog
-from .practice_controller import PracticeController
+from .practice_controller import MEMO_MODES, RULE_MODES, PracticeController
+from .practice_files import PracticeFiles
 from .ribbon import Ribbon
-from .symbol_list import SymbolModel
+from .symbol_list import STAR, SymbolModel
 
 LAYOUT_VERSION = 2  # ボックスの作りを変えたら上げる (前の配置は読まずに初期配置にする)
 ROOT = Path(__file__).resolve().parents[2]
@@ -56,6 +58,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._last_line = ""
         self.indicator_file = db.parent / "indicators.json"
         self.shape_book = dr.ShapeBook(db.parent / "drawings.json")
+        self.favorites = Favorites(db.parent / "favorites.json")
+        self.file_mode = False  # 起動時と終了時に、練習のファイルを尋ねる
         self.stats = PatternStats.load(db.parent)
         self.settings = QtCore.QSettings(str(db.parent / "window.ini"),
                                          QtCore.QSettings.Format.IniFormat)
@@ -91,6 +95,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if saved is not None:
             self.restoreGeometry(self.settings.value("geometry"))
             self.restoreState(saved, LAYOUT_VERSION)
+        self._set_modes(self.settings.value)
+        self.documents = PracticeFiles(self)
+        self.documents.show_title()
         self.current = self.practice.symbol()  # 前回の練習の続き
         self.reload()
         (self.chart if self.practice.session else self.search).setFocus()
@@ -107,7 +114,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.title.setFont(font)
         self.title.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         row.addWidget(self.title)
-        row.right_from = 1  # 題名は左、残りは右に寄せる
+        self.star = QtWidgets.QToolButton()
+        self.star.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        self.star.setStyleSheet("QToolButton { border:none; font-size:20px; color:#e0a000; }")
+        self.star.clicked.connect(lambda: self.toggle_favorite(self.current))
+        row.addWidget(self.star)
+        row.right_from = 2  # 題名は左、残りは右に寄せる
         self.date_edit = QtWidgets.QDateEdit(QtCore.QDate.currentDate().addYears(-1))
         self.date_edit.setCalendarPopup(True)
         self.date_edit.setDisplayFormat("yyyy/MM/dd")
@@ -125,6 +137,12 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.ribbon = r = Ribbon()
         page = r.add_page("ファイル")
+        for text, action in (("新しい練習", lambda: self.documents.ask_new()),
+                             ("練習を開く", lambda: self.documents.ask_open()),
+                             ("練習を保存", lambda: self.documents.ask_save())):
+            r.add_button(page, text, action)
+        QtGui.QShortcut(QtGui.QKeySequence(QtGui.QKeySequence.StandardKey.Save), self,
+                        lambda: self.documents.ask_save())
         self.update_button = r.add_button(page, "株価データの更新", self._toggle_update)
         practice = self.practice
         r.add_button(page, "記録ファイルの保存", practice.export_record)
@@ -221,7 +239,9 @@ class MainWindow(QtWidgets.QMainWindow):
         box.style_changed.connect(self.set_shape_style)
         box.color.clicked.connect(lambda: self._pick_shape_color("color"))
         box.fill_color.clicked.connect(lambda: self._pick_shape_color("fill"))
-        box.icon.textActivated.connect(self._pick_icon)
+        box.icon_chosen.connect(self._pick_icon)
+        icon = self.settings.value("draw_icon")
+        chart.icon = icon if icon in dr.ICONS else chart.icon
         box.edit_text.clicked.connect(self._edit_text)
         box.price.valueChanged.connect(self._price_typed)
         for name, check in (("magnet", box.magnet), ("keep_tool", box.keep)):
@@ -287,9 +307,9 @@ class MainWindow(QtWidgets.QMainWindow):
     def _show_shape_style(self) -> None:
         shape = self.chart.selected
         if shape is not None:
-            self.draw_box.show_style(shape.kind, vars(shape), shape.points)
+            self.draw_box.show_style(shape.kind, vars(shape), shape.points, shape.text)
         else:
-            self.draw_box.show_style(self.chart.tool, self.chart.style, [])
+            self.draw_box.show_style(self.chart.tool, self.chart.style, [], self.chart.icon)
 
     def _pick_shape_color(self, name: str) -> None:
         color = QtWidgets.QColorDialog.getColor(
@@ -318,8 +338,10 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _pick_icon(self, icon: str) -> None:
         self.chart.icon = icon
+        self.settings.setValue("draw_icon", icon)
         if self.chart.selected is not None and self.chart.selected.kind == dr.ICON:
             self.chart.set_text(icon)
+        self._show_shape_style()
 
     def _price_typed(self, price: float) -> None:
         if not self.draw_box._loading:
@@ -473,6 +495,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.search.installEventFilter(self)
 
         self.model = SymbolModel()
+        self.model.favorites = self.favorites
         self.list = QtWidgets.QTreeView()
         self.list.setModel(self.model)
         self.list.setRootIsDecorated(False)
@@ -483,10 +506,13 @@ class MainWindow(QtWidgets.QMainWindow):
             "border-top:1px solid black;border-bottom:1px solid black;}")
         header = self.list.header()
         header.setStretchLastSection(False)
-        for col, width in enumerate((70, 130, 70, 60, 62)):
+        for col, width in enumerate((58, 130, 70, 60, 62, 28)):
             header.resizeSection(col, width)
         header.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.Stretch)
+        header.moveSection(STAR, 0)  # 星は左端に見せる
         self.list.selectionModel().currentChanged.connect(self._row_changed)
+        self.list.clicked.connect(
+            lambda i: self.toggle_favorite(self.model.items[i.row()]) if i.column() == STAR else None)
 
         box = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(box)
@@ -494,7 +520,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.stored_only = QtWidgets.QCheckBox("株価を取得済みの銘柄だけ表示")
         self.stored_only.setChecked(self.settings.value("stored_only", "false") == "true")
         self.stored_only.toggled.connect(self._toggle_stored_only)
+        self.favorites_only = QtWidgets.QCheckBox("★ お気に入りだけ表示")
+        self.favorites_only.setChecked(self.settings.value("favorites_only", "false") == "true")
+        self.favorites_only.toggled.connect(self._toggle_favorites_only)
         layout.addWidget(self.search)
+        layout.addWidget(self.favorites_only)
         layout.addWidget(self.stored_only)
         layout.addWidget(self.list, 1)
         self.dock = QtWidgets.QDockWidget("銘柄一覧", self)
@@ -520,16 +550,64 @@ class MainWindow(QtWidgets.QMainWindow):
             label.setText(f"{name}：{value}")
 
     def settings_dict(self) -> dict:
-        """ほかのパソコンへ引き継ぐ設定 (指標と画面の配置)。"""
-        return {"indicators": [i.to_dict() for i in self.chart.indicators],
-                "layout_version": LAYOUT_VERSION,
-                "layout": bytes(self.saveState(LAYOUT_VERSION).toBase64().data()).decode("ascii")}
+        """練習のファイルと、ほかのパソコンへ引き継ぐ設定 (指標、描画の設定、画面の配置など)。"""
+        def encoded(data: QtCore.QByteArray) -> str:
+            return bytes(data.toBase64().data()).decode("ascii")
+
+        chart, practice = self.chart, self.practice
+        return {"indicators": [i.to_dict() for i in chart.indicators],
+                "selection_color": chart.selection_color, "shape_style": dict(chart.style), "icon": chart.icon,
+                "magnet": chart.magnet, "keep_tool": chart.keep_tool,
+                "memo_mode": practice.memo_mode, "rule_mode": practice.rule_mode,
+                "stored_only": self.stored_only.isChecked(),
+                "action_pos": self.action_pos.toTuple(), "draw_pos": self.draw_pos.toTuple(),
+                "geometry": encoded(self.saveGeometry()),
+                "layout_version": LAYOUT_VERSION, "layout": encoded(self.saveState(LAYOUT_VERSION))}
+
+    @staticmethod
+    def check_settings(data: dict) -> None:
+        """apply_settings で読めるかを、画面を変える前に確かめる。"""
+        for d in data["indicators"]:
+            ind.Indicator.from_dict(d)
+        dr.clean_style(data.get("shape_style", {}))
+        for name in ("action_pos", "draw_pos"):
+            QtCore.QPoint(*data.get(name, (0, 0)))
+        for name in ("geometry", "layout"):
+            data.get(name, "").encode("ascii")
 
     def apply_settings(self, data: dict) -> None:
-        items = [ind.Indicator.from_dict(d) for d in data["indicators"]]
-        self.set_indicators(items)
+        """前の版のファイルにない項目は、今のままにする。"""
+        self.check_settings(data)
+        self.set_indicators([ind.Indicator.from_dict(d) for d in data["indicators"]])
+        if QtGui.QColor(data.get("selection_color", "")).isValid():
+            self.set_selection_color(data["selection_color"])
+        if "shape_style" in data:
+            self.chart.style = dr.clean_style(data["shape_style"])
+            self.settings.setValue("shape_style", json.dumps(self.chart.style))
+        if data.get("icon") in dr.ICONS:
+            self._pick_icon(data["icon"])
+        for name, check in (("magnet", self.draw_box.magnet), ("keep_tool", self.draw_box.keep),
+                            ("stored_only", self.stored_only)):
+            if name in data:
+                check.setChecked(bool(data[name]))
+        self._set_modes(data.get)
+        if "action_pos" in data:
+            self.action_pos = QtCore.QPoint(*data["action_pos"])
+            self.settings.setValue("actions", self.action_pos)
+        if "draw_pos" in data:
+            self.draw_pos = QtCore.QPoint(*data["draw_pos"])
+            self.settings.setValue("draw_box", self.draw_pos)
+        if data.get("geometry"):
+            self.restoreGeometry(QtCore.QByteArray.fromBase64(data["geometry"].encode("ascii")))
         if data.get("layout_version") == LAYOUT_VERSION:
             self.restoreState(QtCore.QByteArray.fromBase64(data["layout"].encode("ascii")), LAYOUT_VERSION)
+
+    def _set_modes(self, get) -> None:
+        """理由メモとルール適合の出し方。get は名前から値を返す関数。"""
+        for name, modes in (("memo_mode", MEMO_MODES), ("rule_mode", RULE_MODES)):
+            if get(name) in modes:
+                setattr(self.practice, name, get(name))
+                self.settings.setValue(name, get(name))
 
     def reset_layout(self) -> None:
         self.restoreState(self._default_layout, LAYOUT_VERSION)
@@ -594,9 +672,33 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.stored_only.isChecked():
             stored = self.store.stored()
             symbols = [s for s in symbols if s.symbol in stored]
+        if self.favorites_only.isChecked():
+            symbols = [s for s in symbols if s.symbol in self.favorites]
         self.model.set_items(search_symbols(symbols, text))
         if self.current in self.model.items:  # 絞り込んでも表示中の銘柄の選択を保つ
             self._select_row(self.model.items.index(self.current))
+
+    def toggle_favorite(self, symbol: Optional[Symbol]) -> None:
+        if symbol is None:
+            return
+        on = self.favorites.toggle(symbol.symbol)
+        self.status.setText(f"{symbol.code} {symbol.name} をお気に入り{'に入れました' if on else 'から外しました'}。")
+        self._show_star()
+        if self.favorites_only.isChecked():
+            self._filter(self.search.text())
+        self.list.viewport().update()
+
+    def _show_star(self) -> None:
+        on = self.current is not None and self.current.symbol in self.favorites
+        self.star.setVisible(self.current is not None)
+        self.star.setText("★" if on else "☆")
+        self.star.setToolTip("お気に入りから外す" if on else "お気に入りに入れる")
+
+    def _toggle_favorites_only(self, on: bool) -> None:
+        self.settings.setValue("favorites_only", "true" if on else "false")
+        self._filter(self.search.text())
+        if on and not self.favorites.symbols:
+            self.status.setText("お気に入りはまだありません。銘柄の左の ☆ を押すと入ります。")
 
     def _toggle_stored_only(self, on: bool) -> None:
         self.settings.setValue("stored_only", "true" if on else "false")
@@ -615,6 +717,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _show(self, symbol: Symbol, keep_width: bool = False) -> None:
         self.current = symbol
         self.close_analysis()  # チャートが変わると結果と合わなくなる
+        self._show_star()
         cutoff = self.practice.cutoff()
         data = ChartData.from_bars(self.store.bars(symbol.symbol, end=cutoff))
         self.chart.set_shapes(self.shape_book.get(symbol.symbol))
@@ -735,11 +838,6 @@ class MainWindow(QtWidgets.QMainWindow):
             p.waitForFinished(3000)
             p.deleteLater()
 
-    def welcome(self) -> None:
-        """株価データが1つもなければ、取得の案内を出す。"""
-        if self.process is None and not self.store.stored():
-            self.ask_fetch()
-
     def start_stats(self) -> None:
         """「分析」に出す手法の成績を、今の株価データで集計し直す。"""
         if self.process is not None:
@@ -835,7 +933,17 @@ class MainWindow(QtWidgets.QMainWindow):
         latest = self.store.latest_date()
         self.status.setText(message + (f"（最新 {latest:%Y/%m/%d}）" if latest else ""))
 
+    def start_up(self) -> None:
+        """起動した直後。株価データがなければ取得の案内、あれば練習の選択。"""
+        if self.process is None and not self.store.stored():
+            self.ask_fetch()
+        else:
+            self.documents.start()
+
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:
+        if self.file_mode and not self.documents.may_close():
+            event.ignore()
+            return
         for name in ("process", "refresher", "lister"):
             p = getattr(self, name)
             if p is not None:
@@ -854,6 +962,7 @@ def run(db: Path) -> int:
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
     app.setApplicationName("株取引練習アプリ")
     window = MainWindow(db, auto_refresh=True)
+    window.file_mode = True
     window.show()
-    QtCore.QTimer.singleShot(300, window.welcome)
+    QtCore.QTimer.singleShot(300, window.start_up)
     return app.exec()

@@ -24,9 +24,12 @@ def polygon(points) -> QtGui.QPolygonF:
 def paint_shape(painter: QtGui.QPainter, shape: dr.Shape, drawn: dr.Sketch, size: tuple = ()) -> None:
     """size は画面の幅と高さ。渡すと、数値の文字が切れないよう中に収める。"""
     color = see_through(shape.color, shape.clear)
-    if drawn.area and shape.fill:
+    fill = see_through(shape.fill, shape.fill_clear) if shape.fill else None
+    if shape.kind == dr.ICON:
+        fill = color if shape.look == "solid" else fill if shape.look == "both" else None
+    if drawn.area and fill is not None:
         painter.setPen(QtCore.Qt.PenStyle.NoPen)
-        painter.setBrush(see_through(shape.fill, shape.fill_clear))
+        painter.setBrush(fill)
         painter.drawPolygon(polygon(drawn.area))
     painter.setPen(QtGui.QPen(color, shape.width, PEN_STYLES[shape.dash], QtCore.Qt.PenCapStyle.FlatCap,
                               QtCore.Qt.PenJoinStyle.MiterJoin))

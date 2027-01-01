@@ -34,7 +34,8 @@ MIN_BARS = 15            # ホイールで拡大できる下限
 RIGHT_SPACE = 3          # 最新の足の右に空ける本数
 SELECTION_COLOR = "#f2c14e"
 SELECTION_ALPHA = 55
-HINT_COLOR = "#b000c8"
+HINT_COLOR = "#ff0a78"     # 分析で見つけた形
+HINT_GLOW = "#ffe600"      # その下に敷く明るい帯
 PIN_COLOR = "#333333"     # クリックした日に残る縦の線
 MAGNET = 14              # 吸着する距離 (画素)
 UNDO_LIMIT = 50
@@ -263,7 +264,7 @@ class ChartView(QtWidgets.QWidget):
         self.tool = ""
         self.draft: Optional[dr.Shape] = None  # 描いている途中の図形
         self.style: dict = {}                # これから描く図形の色や太さなど
-        self.icon = dr.ICONS[0]
+        self.icon = next(iter(dr.ICONS))
         self.magnet = False                  # 高値・安値に吸着する
         self.keep_tool = False               # 1つ描いても道具を選んだままにする
         self.ask_text: Callable[[str], str] = lambda text: text  # 文字を入力してもらう
@@ -798,20 +799,48 @@ class ChartView(QtWidgets.QWidget):
         if self.selection_label:
             self.selection_label.hide()
 
-    def show_hint(self, points: list, lines: list) -> None:
-        """分析で見つけた形 (折れ線) と補助線 (点線) を重ねる。前の線は消す。"""
+    def show_hint(self, points: list, lines: list, name: str = "") -> None:
+        """分析で見つけた形 (折れ線) と補助線 (点線) を、明るい色で目立たせる。前の線は消す。"""
         self.clear_hint()
-        pens = [(points, pg.mkPen(HINT_COLOR, width=3))] + [
-            (line, pg.mkPen(HINT_COLOR, width=2, style=QtCore.Qt.PenStyle.DashLine)) for line in lines]
-        for pts, pen in pens:
+        where = [x for x, _ in points] or [x for line in lines for x, _ in line]
+        if not where:
+            return
+        left, right = min(where), max(where)
+        self._reveal(left, right)
+        glow = QtGui.QColor(HINT_GLOW)
+        glow.setAlpha(95)
+        band = pg.LinearRegionItem((min(left, math.ceil(left) - 0.5), max(right, math.floor(right) + 0.5)),
+                                   movable=False, brush=pg.mkBrush(glow), pen=pg.mkPen(None))
+        self._add_hint(band, -15)
+        under = QtGui.QColor(HINT_GLOW)
+        under.setAlpha(230)
+        dash = QtCore.Qt.PenStyle.DashLine
+        for pts, pen, wide in [(points, pg.mkPen(HINT_COLOR, width=4), 12)] + [
+                (line, pg.mkPen(HINT_COLOR, width=3, style=dash), 9) for line in lines]:
             if not pts:
                 continue
             x, y = zip(*pts)
-            item = pg.PlotDataItem(x, y, pen=pen, symbol="o" if len(pts) == 1 else None,
-                                   symbolSize=14, symbolPen=pen, symbolBrush=None)
-            item.setZValue(20)
-            self.price.addItem(item, ignoreBounds=True)
-            self.hints.append(item)
+            for p, z in ((pg.mkPen(under, width=wide), 20), (pen, 21)):  # 黄色い太線の上に濃い線を重ねる
+                one = len(pts) == 1
+                self._add_hint(pg.PlotDataItem(x, y, pen=p, symbol="o" if one else None, symbolSize=24,
+                                               symbolPen=p, symbolBrush=None), z)
+        if name:
+            label = pg.TextItem(name, color="w", fill=pg.mkBrush(HINT_COLOR), anchor=(0.5, 0))
+            label.setPos((left + right) / 2, self.price.viewRange()[1][1])
+            self._add_hint(label, 22)
+
+    def _add_hint(self, item, z: int) -> None:
+        item.setZValue(z)
+        self.price.addItem(item, ignoreBounds=True)
+        self.hints.append(item)
+
+    def _reveal(self, left: float, right: float) -> None:
+        """left から right までが見えるように、必要なだけ表示を動かす。"""
+        x0, x1 = self.price.viewRange()[0]
+        if left < x0 or right > x1:
+            width = max(x1 - x0, (right - left) * 1.2)
+            middle = (left + right) / 2
+            self.price.setXRange(middle - width / 2, middle + width / 2, padding=0)
 
     def clear_hint(self) -> None:
         for item in self.hints:

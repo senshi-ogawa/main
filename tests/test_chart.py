@@ -92,6 +92,7 @@ class TestWindow(unittest.TestCase):
             s.write_bars("7203.T", make_bars(3))
             s.write_bars("USDJPY=X", make_bars(200, volume=0))
         self.win = MainWindow(db)
+        self.win.documents.ask = lambda message, closing: ("discard", None)  # 確認の画面で止まらないようにする
         self.win.show()
         self.app.processEvents()
 

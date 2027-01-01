@@ -40,7 +40,7 @@ class TestShapes(unittest.TestCase):
         for kind in dr.KINDS:
             spots = [(20, 80), (80, 20), (20, 95)][:dr.count(kind)]
             drawn = self.drawn(kind, spots, text="▲")
-            self.assertTrue(drawn.lines or drawn.texts, kind)
+            self.assertTrue(drawn.lines or drawn.texts or drawn.area, kind)
             self.assertTrue(np.isfinite(dr.distance(drawn, 1, 1)), kind)
             if len(spots) > 1:  # 始点と終点が同じ足や同じ所でも止まらない
                 self.drawn(kind, [(20, 80)] + [(20, 20)] * (len(spots) - 1))
