@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import bisect
 import datetime as dt
 import unicodedata
 from dataclasses import dataclass
@@ -13,9 +14,6 @@ from typing import List, Optional, Sequence, Tuple
 import numpy as np
 
 from .data.store import Bar, Symbol
-
-MA_PERIODS = (5, 25, 75)
-
 
 @dataclass(frozen=True)
 class ChartData:
@@ -44,15 +42,6 @@ class ChartData:
         return start, max(start, stop)
 
 
-def moving_average(values: np.ndarray, period: int) -> np.ndarray:
-    """単純移動平均。本数が足りない最初の部分は NaN。"""
-    out = np.full(len(values), np.nan)
-    if len(values) >= period:
-        total = np.cumsum(np.insert(values, 0, 0.0))
-        out[period - 1:] = (total[period:] - total[:-period]) / period
-    return out
-
-
 def value_range(arrays: Sequence[np.ndarray], start: int, stop: int,
                 margin: float = 0.05) -> Optional[Tuple[float, float]]:
     """見えている範囲の最小と最大に余白を付けて返す。値がなければ None。"""
@@ -74,8 +63,8 @@ def date_ticks(dates: Sequence[dt.date], start: int, stop: int,
         (lambda d: d.isocalendar()[:2], lambda d: f"{d.month}/{d.day}"),
         (lambda d: (d.year, d.month), lambda d: f"{d.year}/{d.month}"),
         (lambda d: (d.year, (d.month - 1) // 3), lambda d: f"{d.year}/{d.month}"),
-        (lambda d: d.year, lambda d: f"{d.year}年"),
-        (lambda d: d.year // 5, lambda d: f"{d.year}年"),
+        (lambda d: d.year, lambda d: f"{d.year}/{d.month}"),
+        (lambda d: d.year // 5, lambda d: f"{d.year}/{d.month}"),
     )
     ticks: List[Tuple[int, str]] = []
     for key, label in rules:
@@ -119,3 +108,24 @@ def search_symbols(symbols: Sequence[Symbol], query: str) -> List[Symbol]:
         rank = 0 if code == q else 1 if code.startswith(q) else 2 if name.startswith(q) else 3
         hits.append((rank, i, s))
     return [s for _, _, s in sorted(hits, key=lambda h: h[:2])]
+
+
+PERIODS = ("1日", "5日", "1ヶ月", "3ヶ月", "6ヶ月", "年初来", "1年", "5年", "すべて")
+
+
+def period_bars(dates: Sequence[dt.date], name: str) -> int:
+    """期間ボタンで表示する本数。最新の足から数える。"""
+    if not dates:
+        return 0
+    last = dates[-1]
+    if name in ("1日", "5日"):
+        return min(int(name[:-1]), len(dates))
+    if name == "すべて":
+        return len(dates)
+    if name == "年初来":
+        start = dt.date(last.year, 1, 1)
+    else:
+        months = {"1ヶ月": 1, "3ヶ月": 3, "6ヶ月": 6, "1年": 12, "5年": 60}[name]
+        y, m = divmod(last.year * 12 + last.month - 1 - months, 12)
+        start = dt.date(y, m + 1, min(last.day, 28)) + dt.timedelta(days=1)
+    return len(dates) - bisect.bisect_left(dates, start)

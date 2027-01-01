@@ -1,6 +1,8 @@
-"""ローソク足・移動平均線・出来高のチャート。
+"""ローソク足と指標のチャート。
 
-ホイールで拡大縮小、ドラッグかトラックパッドの横スワイプで期間を移動する。縦軸は見えている範囲に自動で合わせる。
+ホイールで拡大縮小、ドラッグかトラックパッドの横スワイプで期間を移動する。
+縦軸は見えている範囲に自動で合わせる。右の価格の目盛りをドラッグかホイールすると手動になる。
+サブ枠 (出来高・RSI など) は横軸を共有し、境界をドラッグして高さを変えられる。
 """
 from __future__ import annotations
 
@@ -10,21 +12,19 @@ import numpy as np
 import pyqtgraph as pg
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from ..chart_data import (MA_PERIODS, ChartData, date_ticks, format_price, moving_average,
-                          value_range)
+from .. import indicators as ind
+from ..chart_data import ChartData, date_ticks, format_price, period_bars, value_range
 
 CANDLE_LINE = "#000000"  # 足の枠とひげ
 RISING_FILL = "#ffffff"  # 陽線は白抜き
 FALLING_FILL = "#000000"  # 陰線は黒塗り
-VOLUME_COLOR = "#9a9a9a"
-UP = "#d6303a"      # 前日比の文字（上げ）
-DOWN = "#1f6fc4"    # 前日比の文字（下げ）
-MA_COLORS = ("#e08a00", "#2c9a57", "#8a4fc0")
+UP = "#d6303a"           # 前日比の文字（上げ）
+DOWN = "#1f6fc4"         # 前日比の文字（下げ）
 INITIAL_BARS = 120
-MIN_BARS = 15
-RIGHT_SPACE = 3     # 最新の足の右に空ける本数
+MIN_BARS = 15            # ホイールで拡大できる下限
+RIGHT_SPACE = 3          # 最新の足の右に空ける本数
 AXIS_WIDTH = 76
-BODY = 0.35         # 足の幅の半分
+BODY = 0.35              # 足の幅の半分
 
 
 class DateAxis(pg.AxisItem):
@@ -48,21 +48,29 @@ class DateAxis(pg.AxisItem):
         return [self._labels.get(int(v), "") for v in values]
 
 
-class PriceAxis(pg.AxisItem):
-    def __init__(self) -> None:
+class ValueAxis(pg.AxisItem):
+    zoomed = QtCore.Signal(float)  # 縦軸の上で拡大縮小した (倍率)
+
+    def __init__(self, big: bool = False) -> None:
         super().__init__(orientation="right")
+        self.big = big
         self.enableAutoSIPrefix(False)
         self.setWidth(AXIS_WIDTH)
 
     def tickStrings(self, values, scale, spacing):
+        if self.big and spacing >= 1e3:
+            return ["0" if v == 0 else f"{v / 1e4:,.10g}万" for v in values]
         decimals = max(0, int(np.ceil(-np.log10(spacing)))) if spacing > 0 else 0
         return [format_price(v, decimals) for v in values]
 
+    def wheelEvent(self, ev) -> None:
+        self.zoomed.emit(1.0015 ** -ev.delta())
+        ev.accept()
 
-class VolumeAxis(PriceAxis):
-    def tickStrings(self, values, scale, spacing):
-        return ["0" if v == 0 else f"{v / 1e4:,.10g}万" if spacing >= 1e3 else f"{v:,.0f}"
-                for v in values]
+    def mouseDragEvent(self, ev) -> None:
+        dy = ev.pos().y() - ev.lastPos().y()
+        self.zoomed.emit(1.01 ** dy)
+        ev.accept()
 
 
 class TimeViewBox(pg.ViewBox):
@@ -77,32 +85,21 @@ class TimeViewBox(pg.ViewBox):
             super().wheelEvent(ev, axis)
 
 
-class BarsItem(pg.GraphicsObject):
+class CandleItem(pg.GraphicsObject):
     """見えている足だけを描く。"""
 
-    def __init__(self, kind: str) -> None:
+    def __init__(self, data: ChartData) -> None:
         super().__init__()
-        self.kind = kind  # candle / volume
-        self.data: Optional[ChartData] = None
-        self._rect = QtCore.QRectF()
-
-    def set_data(self, data: Optional[ChartData]) -> None:
-        self.prepareGeometryChange()
         self.data = data
-        if data:
-            lo = float(data.low.min()) if self.kind == "candle" else 0.0
-            hi = float((data.high if self.kind == "candle" else data.volume).max())
-            self._rect = QtCore.QRectF(-0.5, lo, len(data), max(hi - lo, 1e-9))
-        else:
-            self._rect = QtCore.QRectF()
-        self.update()
+        lo, hi = float(data.low.min()), float(data.high.max())
+        self._rect = QtCore.QRectF(-0.5, lo, len(data), max(hi - lo, 1e-9))
 
     def boundingRect(self) -> QtCore.QRectF:
         return self._rect
 
     def paint(self, painter, option, widget=None) -> None:
         view = self.getViewBox()
-        if not self.data or view is None:
+        if view is None:
             return
         d = self.data
         start, stop = d.clip(*view.viewRange()[0])
@@ -112,22 +109,82 @@ class BarsItem(pg.GraphicsObject):
             rects: List[QtCore.QRectF] = []
             for i in np.flatnonzero(rising[start:stop] == wanted) + start:
                 x = float(i)
-                if self.kind == "volume":
-                    rects.append(QtCore.QRectF(x - BODY, 0.0, 2 * BODY, float(d.volume[i])))
-                    continue
                 o, c = float(d.open[i]), float(d.close[i])
-                lines.append(QtCore.QLineF(x, float(d.low[i]), x, float(d.high[i])))
+                top, bottom = max(o, c), min(o, c)
+                lines.append(QtCore.QLineF(x, float(d.low[i]), x, bottom))
+                lines.append(QtCore.QLineF(x, top, x, float(d.high[i])))
                 if o == c:  # 高さのない四角は見えないので横線にする
                     lines.append(QtCore.QLineF(x - BODY, c, x + BODY, c))
                 else:
-                    rects.append(QtCore.QRectF(x - BODY, min(o, c), 2 * BODY, abs(c - o)))
-            volume = self.kind == "volume"
-            painter.setPen(pg.mkPen(VOLUME_COLOR if volume else CANDLE_LINE))
-            painter.setBrush(pg.mkBrush(VOLUME_COLOR if volume else fill))
+                    rects.append(QtCore.QRectF(x - BODY, bottom, 2 * BODY, top - bottom))
+            painter.setPen(pg.mkPen(CANDLE_LINE))
+            painter.setBrush(pg.mkBrush(fill))
             if lines:
                 painter.drawLines(lines)
             if rects:
                 painter.drawRects(rects)
+
+
+class HistItem(pg.GraphicsObject):
+    """0 から伸びる棒 (出来高、MACD の差)。"""
+
+    def __init__(self, values: np.ndarray, color: str) -> None:
+        super().__init__()
+        self.values = values
+        self.color = color
+        finite = values[np.isfinite(values)]
+        lo = min(0.0, float(finite.min())) if len(finite) else 0.0
+        hi = max(0.0, float(finite.max())) if len(finite) else 1.0
+        self._rect = QtCore.QRectF(-0.5, lo, len(values), max(hi - lo, 1e-9))
+
+    def boundingRect(self) -> QtCore.QRectF:
+        return self._rect
+
+    def paint(self, painter, option, widget=None) -> None:
+        view = self.getViewBox()
+        if view is None:
+            return
+        x0, x1 = view.viewRange()[0]
+        start = max(0, int(np.floor(x0 + 0.5)))
+        stop = min(len(self.values), int(np.ceil(x1 - 0.5)) + 1)
+        rects = [QtCore.QRectF(i - BODY, 0.0, 2 * BODY, float(self.values[i]))
+                 for i in range(start, stop) if np.isfinite(self.values[i])]
+        if rects:
+            painter.setPen(pg.mkPen(self.color))
+            painter.setBrush(pg.mkBrush(self.color))
+            painter.drawRects(rects)
+
+
+class Pane:
+    """チャート本体かサブ枠の1つ。"""
+
+    def __init__(self, indicator: Optional[ind.Indicator]) -> None:
+        self.indicator = indicator  # None ならチャート本体
+        self.date_axis = DateAxis()
+        volume = indicator is not None and indicator.key == "volume"
+        self.value_axis = ValueAxis(big=volume)
+        self.widget = pg.PlotWidget(
+            viewBox=TimeViewBox(), background="w",
+            axisItems={"right": self.value_axis, "bottom": self.date_axis})
+        self.plot = self.widget.getPlotItem()
+        self.plot.hideAxis("left")
+        self.plot.showAxis("right")
+        self.plot.showGrid(x=False, y=True, alpha=0.15)
+        self.plot.hideButtons()
+        self.plot.setMenuEnabled(False)
+        self.plot.setMouseEnabled(x=True, y=False)
+        self.plot.disableAutoRange()
+        for axis in (self.value_axis, self.date_axis):
+            axis.setPen("#999999")
+            axis.setTextPen("#444444")
+        self.cursor = pg.InfiniteLine(
+            angle=90, movable=False, pen=pg.mkPen("#888888", style=QtCore.Qt.PenStyle.DashLine))
+        self.cursor.hide()
+        self.plot.addItem(self.cursor, ignoreBounds=True)
+        self.series: List[np.ndarray] = []
+        self.label = pg.TextItem(anchor=(0, 0))
+        self.label.setParentItem(self.plot.getViewBox())
+        self.label.setPos(4, 0)
 
 
 class ChartView(QtWidgets.QWidget):
@@ -135,119 +192,215 @@ class ChartView(QtWidgets.QWidget):
         super().__init__(parent)
         self.data: Optional[ChartData] = None
         self.decimals = 1
-        self.averages: List[np.ndarray] = []
+        self.indicators: List[ind.Indicator] = ind.defaults()
+        self.values: List[list] = []  # indicators と同じ順の計算結果
+        self.panes: List[Pane] = []
+        self.auto_y = True
+        self._syncing = False
 
         self.info = QtWidgets.QLabel()
         self.info.setTextFormat(QtCore.Qt.TextFormat.RichText)
-        self.graphics = pg.GraphicsLayoutWidget()
-        self.graphics.setBackground("w")
+        self.splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
+        self.splitter.setChildrenCollapsible(False)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.info)
-        layout.addWidget(self.graphics, 1)
+        layout.addWidget(self.splitter, 1)
+        self._build_panes()
 
-        # 出来高がない銘柄では出来高の欄ごと外すので、日付の軸は両方に持たせて片方だけ出す
-        self.date_axes = (DateAxis(), DateAxis())
-        self.price = self._add_plot(0, {"right": PriceAxis(), "bottom": self.date_axes[0]})
-        self.volume = self._add_plot(1, {"right": VolumeAxis(), "bottom": self.date_axes[1]})
-        self.price.hideAxis("bottom")
-        self.has_volume = True
-        self.volume.setXLink(self.price)
-        self.graphics.ci.layout.setRowStretchFactor(0, 4)
-        self.graphics.ci.layout.setRowStretchFactor(1, 1)
+    @property
+    def price(self) -> pg.PlotItem:
+        return self.panes[0].plot
 
-        self.candles = BarsItem("candle")
-        self.price.addItem(self.candles)
-        self.volume_bars = BarsItem("volume")
-        self.volume.addItem(self.volume_bars)
-        self.ma_lines = [self.price.plot(pen=pg.mkPen(c, width=1.5), connect="finite")
-                         for c in MA_COLORS]
+    @property
+    def has_volume(self) -> bool:
+        return any(p.indicator and p.indicator.key == "volume" for p in self.panes)
 
-        pen = pg.mkPen("#888888", style=QtCore.Qt.PenStyle.DashLine)
-        self.cursors = []
-        for plot in (self.price, self.volume):
-            line = pg.InfiniteLine(angle=90, movable=False, pen=pen)
-            line.hide()
-            plot.addItem(line, ignoreBounds=True)
-            self.cursors.append(line)
+    # --- 組み立て ---
 
-        self.price.getViewBox().sigXRangeChanged.connect(self._fit_y)
-        self.graphics.scene().sigMouseMoved.connect(self._mouse_moved)
+    def _build_panes(self) -> None:
+        for pane in self.panes:
+            pane.widget.setParent(None)
+            pane.widget.deleteLater()
+        wanted = [i for i in self.indicators if i.spec.place == ind.PANE]
+        if self.data is not None and not self.data.volume.any():  # 為替には出来高がない
+            wanted = [i for i in wanted if i.key != "volume"]
+        self.panes = [Pane(None)] + [Pane(i) for i in wanted]
+        for n, pane in enumerate(self.panes):
+            self.splitter.addWidget(pane.widget)
+            self.splitter.setStretchFactor(n, 4 if n == 0 else 1)
+            pane.plot.getViewBox().sigXRangeChanged.connect(self._x_changed)
+            pane.widget.scene().sigMouseMoved.connect(
+                lambda pos, p=pane: self._mouse_moved(p, pos))
+            pane.plot.showAxis("bottom", n == len(self.panes) - 1)
+        self.panes[0].value_axis.zoomed.connect(self.zoom_y)
+        self.splitter.setSizes([400] + [100] * (len(self.panes) - 1))
 
-    def _add_plot(self, row: int, axes: dict) -> pg.PlotItem:
-        plot = self.graphics.addPlot(row=row, col=0, axisItems=axes, viewBox=TimeViewBox())
-        plot.hideAxis("left")
-        plot.showAxis("right")
-        plot.showGrid(x=False, y=True, alpha=0.15)
-        plot.hideButtons()
-        plot.setMenuEnabled(False)
-        plot.setMouseEnabled(x=True, y=False)
-        plot.disableAutoRange()
-        for axis in axes.values():
-            axis.setPen("#999999")
-            axis.setTextPen("#444444")
-        return plot
-
-    def _show_volume(self, show: bool) -> None:
-        if show == self.has_volume:
-            return
-        self.has_volume = show
-        if show:
-            self.graphics.addItem(self.volume, row=1, col=0)
-        else:
-            self.graphics.removeItem(self.volume)
-        self.price.showAxis("bottom", not show)
+    def set_indicators(self, items: List[ind.Indicator]) -> None:
+        self.indicators = list(items)
+        keep = self.price.viewRange()[0] if self.data else None
+        self.set_data(self.data, self.decimals)
+        if keep:
+            self.price.setXRange(*keep, padding=0)
 
     def set_data(self, data: Optional[ChartData], decimals: int = 1) -> None:
         self.data = data if data else None
         self.decimals = decimals
-        self.averages = [moving_average(data.close, n) for n in MA_PERIODS] if self.data else []
-        for axis in self.date_axes:
-            axis.set_data(self.data)
-        self.candles.set_data(self.data)
-        self.volume_bars.set_data(self.data)
-        for i, line in enumerate(self.ma_lines):
-            if self.data:
-                line.setData(np.arange(len(data)), self.averages[i])
-            else:
-                line.setData([], [])
-        for c in self.cursors:
-            c.hide()
+        self.auto_y = True
+        self.values = [list(i.spec.compute(self.data, i.params)) for i in self.indicators] \
+            if self.data else []
+        self._build_panes()
         if not self.data:
             self.info.setText("<br>")
             return
-        n = len(data)
-        self._show_volume(bool(data.volume.any()))  # 為替には出来高がない
-        right = n - 0.5 + RIGHT_SPACE
-        left = min(-0.5, right - MIN_BARS)
-        for plot in (self.price, self.volume):
-            plot.setLimits(xMin=left, xMax=right, minXRange=MIN_BARS, maxXRange=right - left)
-        self.price.setXRange(max(left, right - INITIAL_BARS), right, padding=0)
-        self._fit_y()
+        self.panes[0].plot.addItem(CandleItem(self.data))
+        for indicator, values in zip(self.indicators, self.values):
+            if indicator.spec.place == ind.OVERLAY:
+                self._draw(self.panes[0], indicator, values)
+        for pane in self.panes[1:]:
+            values = self.values[next(n for n, i in enumerate(self.indicators) if i is pane.indicator)]
+            self._draw(pane, pane.indicator, values)
+            if pane.indicator.key in ("rsi", "stoch"):
+                for level in ((30, 70) if pane.indicator.key == "rsi" else (20, 80)):
+                    pane.plot.addItem(pg.InfiniteLine(
+                        level, angle=0, pen=pg.mkPen("#cccccc", style=QtCore.Qt.PenStyle.DashLine)),
+                        ignoreBounds=True)
+        for pane in self.panes:
+            pane.date_axis.set_data(self.data)
+        n = len(self.data)
+        right = n - 0.5 + self._right_space()
+        for pane in self.panes:
+            pane.plot.setLimits(xMin=-0.5 - MIN_BARS, xMax=right,
+                                minXRange=1, maxXRange=right + 0.5 + MIN_BARS)
+        self.show_bars(INITIAL_BARS)
         self._show_info(n - 1)
 
-    def _fit_y(self, *_args) -> None:
-        if not self.data:
-            return
-        start, stop = self.data.clip(*self.price.viewRange()[0])
-        r = value_range([self.data.low, self.data.high, *self.averages], start, stop)
-        if r:
-            self.price.setYRange(*r, padding=0)
-        top = self.data.volume[start:stop].max() if stop > start else 0
-        self.volume.setYRange(0, float(top) * 1.1 or 1.0, padding=0)
+    def _draw(self, pane: Pane, indicator: ind.Indicator, values: list) -> None:
+        for line, color, width, y in zip(indicator.spec.lines, indicator.colors,
+                                         indicator.widths, values):
+            if line.style == "bars":
+                pane.plot.addItem(HistItem(y, color))
+            elif line.style == "dots":
+                ok = np.flatnonzero(np.isfinite(y))
+                pane.plot.addItem(pg.ScatterPlotItem(ok, y[ok], size=width, pen=None,
+                                                     brush=pg.mkBrush(color)))
+            else:
+                pane.plot.plot(np.arange(len(y)), y, pen=pg.mkPen(color, width=width),
+                               connect="finite")
+            pane.series.append(y)
+        if indicator.key == "ichimoku":
+            self._draw_cloud(pane, values[2], values[3])
 
-    def _mouse_moved(self, pos: QtCore.QPointF) -> None:
+    @staticmethod
+    def _draw_cloud(pane: Pane, a: np.ndarray, b: np.ndarray) -> None:
+        """先行スパンAとBの間を薄く塗る (雲)。"""
+        ok = np.flatnonzero(np.isfinite(a) & np.isfinite(b))
+        if len(ok):
+            fill = pg.FillBetweenItem(pg.PlotCurveItem(ok, a[ok]), pg.PlotCurveItem(ok, b[ok]),
+                                      brush=pg.mkBrush(128, 128, 128, 45))
+            fill.setZValue(-10)
+            pane.plot.addItem(fill, ignoreBounds=True)
+
+    def _right_space(self) -> int:
+        """最新の足より先まで伸びる線 (一目均衡表の先行スパン) が入るように空ける。"""
+        ahead = [len(y) - len(self.data) for values in self.values for y in values]
+        return max([RIGHT_SPACE, *ahead])
+
+    # --- 表示する範囲 ---
+
+    def show_bars(self, count: int) -> None:
+        """最新の足から count 本を表示する。"""
         if not self.data:
             return
-        box = self.price.getViewBox()
-        inside = any(p.scene() is not None and p.sceneBoundingRect().contains(pos)
-                     for p in (self.price, self.volume))
-        i = int(round(box.mapSceneToView(pos).x())) if inside else -1
+        n = len(self.data)
+        space = self._right_space() if count >= MIN_BARS else 0
+        right = n - 0.5 + space
+        left = n - 0.5 - count if count < n else -0.5
+        if count >= MIN_BARS:
+            left = min(left, right - MIN_BARS)
+        self.price.setXRange(left, right, padding=0)
+        self._sync_x()
+        self._fit_y()
+
+    def show_period(self, name: str) -> None:
+        if self.data:
+            self.auto_y = True
+            self.show_bars(period_bars(self.data.dates, name))
+
+    def zoom_x(self, factor: float) -> None:
+        if self.data:
+            x0, x1 = self.price.viewRange()[0]
+            width = max(MIN_BARS, (x1 - x0) * factor)
+            self.price.setXRange(x1 - width, x1, padding=0)
+
+    def zoom_y(self, factor: float) -> None:
+        if not self.data:
+            return
+        self.auto_y = False
+        y0, y1 = self.price.viewRange()[1]
+        mid, half = (y0 + y1) / 2, (y1 - y0) / 2 * factor
+        self.price.setYRange(mid - half, mid + half, padding=0)
+
+    def fit(self) -> None:
+        """縦軸を自動に戻す。"""
+        self.auto_y = True
+        self._fit_y()
+
+    def _x_changed(self, box, *_args) -> None:
+        if self._syncing or not self.data:
+            return
+        self._sync_x(box)
+        self._fit_y()
+
+    def _sync_x(self, source=None) -> None:
+        source = source or self.price.getViewBox()
+        x0, x1 = source.viewRange()[0]
+        self._syncing = True
+        try:
+            for pane in self.panes:
+                if pane.plot.getViewBox() is not source:
+                    pane.plot.setXRange(x0, x1, padding=0)
+        finally:
+            self._syncing = False
+
+    def _fit_y(self) -> None:
+        if not self.data:
+            return
+        x0, x1 = self.price.viewRange()[0]
+        start, stop = self.data.clip(x0, x1)
+        ahead = max(stop, int(np.ceil(x1))) if stop == len(self.data) else stop
+        if self.auto_y:
+            r = value_range([self.data.low, self.data.high], start, stop)
+            lines = value_range(self.panes[0].series, start, ahead, margin=0)
+            if r:
+                if lines:
+                    r = min(r[0], lines[0]), max(r[1], lines[1])
+                self.price.setYRange(*r, padding=0)
+        for pane in self.panes[1:]:
+            key = pane.indicator.key
+            if key in ("rsi", "stoch"):
+                pane.plot.setYRange(0, 100, padding=0.05)
+                continue
+            r = value_range(pane.series, start, stop, margin=0)
+            if not r:
+                continue
+            if key == "volume":
+                pane.plot.setYRange(0, max(r[1], 0) * 1.1 or 1.0, padding=0)
+            else:
+                pane.plot.setYRange(min(r[0], 0), max(r[1], 0), padding=0.08)
+
+    # --- 数値の表示 ---
+
+    def _mouse_moved(self, pane: Pane, pos: QtCore.QPointF) -> None:
+        if not self.data or pane not in self.panes:
+            return
+        inside = pane.plot.sceneBoundingRect().contains(pos)
+        i = int(round(pane.plot.getViewBox().mapSceneToView(pos).x())) if inside else -1
         hit = 0 <= i < len(self.data)
-        for c in self.cursors:
-            c.setVisible(hit)
+        for p in self.panes:
+            p.cursor.setVisible(hit)
             if hit:
-                c.setPos(i)
+                p.cursor.setPos(i)
         self._show_info(i if hit else len(self.data) - 1)
 
     def _show_info(self, i: int) -> None:
@@ -257,20 +410,36 @@ class ChartView(QtWidgets.QWidget):
         def price(v: float) -> str:
             return format_price(v, self.decimals)
 
+        def colored(color: str, text: str) -> str:
+            return f"<span style='color:{color}'>{text}</span>"
+
         parts = [f"<b>{d.dates[i]:%Y/%m/%d}</b>（{'月火水木金土日'[d.dates[i].weekday()]}）",
                  f"始 {price(d.open[i])}", f"高 {price(d.high[i])}",
                  f"安 {price(d.low[i])}", f"終 <b>{price(d.close[i])}</b>"]
         if i and d.close[i - 1]:
             diff = d.close[i] - d.close[i - 1]
             color = UP if diff > 0 else DOWN if diff < 0 else "#888888"
-            parts.append(f"<span style='color:{color}'>前日比 {diff:+,.{self.decimals}f}"
-                         f"（{diff / d.close[i - 1]:+.2%}）</span>")
+            parts.append(colored(color, f"前日比 {diff:+,.{self.decimals}f}"
+                                        f"（{diff / d.close[i - 1]:+.2%}）"))
         if d.volume.any():
             parts.append(f"出来高 {d.volume[i]:,.0f}")
-        averages = []
-        for n, color, ma in zip(MA_PERIODS, MA_COLORS, self.averages):
-            value = price(ma[i]) if np.isfinite(ma[i]) else "-"
-            averages.append(f"<span style='color:{color}'>{n}日線 {value}</span>")
-        # 行数が変わるとチャートの高さが動いてしまうので、いつも2行にする
+
+        legend = []
+        for indicator, values in zip(self.indicators, self.values):
+            if indicator.spec.place != ind.OVERLAY:
+                continue
+            nums = " ".join(price(y[i]) if np.isfinite(y[i]) else "-" for y in values)
+            legend.append(colored(indicator.colors[0], f"{indicator.title}：{nums}"))
+        for pane in self.panes[1:]:
+            values = self.values[next(n for n, x in enumerate(self.indicators) if x is pane.indicator)]
+            if pane.indicator.key == "volume":
+                text = f"出来高 {d.volume[i]:,.0f}"
+            else:
+                nums = "  ".join(
+                    colored(c, f"{y[i]:,.2f}" if np.isfinite(y[i]) else "-")
+                    for c, y in zip(pane.indicator.colors, values))
+                text = f"{pane.indicator.title}  {nums}"
+            pane.label.setHtml(f"<span style='color:#444444'>{text}</span>")
         gap = "&nbsp;&nbsp; "
-        self.info.setText(gap.join(parts) + "<br>" + gap.join(averages))
+        # 行数が変わるとチャートの高さが動くので、指標がなくても2行にする
+        self.info.setText(gap.join(parts) + "<br>" + (gap.join(legend) or "&nbsp;"))
