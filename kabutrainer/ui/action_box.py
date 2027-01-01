@@ -152,6 +152,7 @@ class ActionBox(FloatingBox):
                 widget.setParent(None)
                 widget.deleteLater()
         self.choices, self.rows, self.quantity = {}, [], None
+        self.practice.balloon.dismiss()
 
     def _choice(self, name: str, text: str, slot, height: int = 40) -> QtWidgets.QPushButton:
         button = _button(text, slot, height)
@@ -180,11 +181,36 @@ class ActionBox(FloatingBox):
         self.area.addWidget(row)
         self._choice("ok", f"この数で{label}", lambda: self._confirm(side, mode))
         self._fit()
+        self.asking = (side, mode)
+        self.quantity.valueChanged.connect(lambda _: self.recheck())
+        self.recheck()
         self.quantity.setFocus()
         self.quantity.selectAll()
 
+    def recheck(self) -> None:
+        """株数の欄が出ていれば、資金が足りるかを調べ直す。"""
+        if self.quantity is not None:
+            self._check(*self.asking)
+
+    def _check(self, side: int, mode: str) -> bool:
+        """資金が足りなければ、株数の欄のそばに出して、決定できないようにする。"""
+        text = self.practice.check_funds(side, self.quantity.value(), mode)
+        self.choices["ok"].setEnabled(not text)
+        self.quantity.setStyleSheet("background:#ffe3e3; color:#d6303a; font-weight:bold;" if text else "")
+        if text:
+            self.practice.balloon.point(self.quantity, self, "資金が足りません", text)
+        else:
+            self.practice.balloon.dismiss()
+        return not text
+
+    def moveEvent(self, ev) -> None:
+        super().moveEvent(ev)
+        self.practice.balloon.follow()
+
     def _confirm(self, side: int, mode: str) -> None:
         self.quantity.interpretText()
+        if not self._check(side, mode):
+            return
         try:
             self.practice.set_order(side, self.quantity.value(), mode)
         except ValueError as e:

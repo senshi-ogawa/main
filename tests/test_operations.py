@@ -211,6 +211,53 @@ class TestOperations(TestPracticeScreen):
         a = practice.session.account(practice.costs)
         self.assertEqual((a.lots, a.realized), ([], -100))  # 始値が1円ずつ上がるので損
 
+    def test_short_of_funds_is_shown_by_the_quantity(self):
+        self.start()
+        practice, box = self.win.practice, self.win.action_box
+        balloon = practice.balloon
+        price = practice.latest_price()[0]
+        cash = practice.session.account(practice.costs).cash
+        most = int(cash / price) // 100 * 100
+        for name, word in (("sell", "売れる"), ("buy", "買える")):
+            box.buttons[name].click()
+            if name == "sell":
+                box.choices["new"].click()
+            box.quantity.setValue(most)
+            self.assertFalse(balloon.isVisible())
+            self.assertTrue(box.choices["ok"].isEnabled())
+            box.quantity.setValue(most + 100)
+            self.assertTrue(balloon.isVisible())
+            self.assertIn("資金が足りません", balloon.text())
+            self.assertIn(f"{word}のは、<b>最大 {most:,}株", balloon.text())
+            self.assertFalse(box.choices["ok"].isEnabled())
+            box._confirm(-1, "open")
+            self.assertEqual(practice.panel.quantity.value(), 0)   # 注文は入らない
+            before = balloon.pos()
+            box.move(box.x() + 20, box.y())
+            self.assertEqual(balloon.x(), before.x() + 20)         # 箱について動く
+            box.open("")
+            self.assertFalse(balloon.isVisible())
+        box.buttons["buy"].click()
+        box.quantity.setValue(most + 100)
+        self.assertTrue(balloon.isVisible())
+        practice.deposit(price * 100)                              # 入金すると、そのまま決定できる
+        self.assertFalse(balloon.isVisible())
+        self.assertTrue(box.choices["ok"].isEnabled())
+        box.open("")
+        most += 100
+        # 右下の欄で入れたときも出て、取り消すと消える
+        practice.set_order(-1, most + 100, "open")
+        self.assertTrue(balloon.isVisible())
+        practice.next_day()
+        self.assertTrue(practice.session.days[-1].rejected.startswith("資金が足りません"))
+        self.assertIn("約定しませんでした", balloon.text())
+        self.assertTrue(balloon.isVisible())
+        practice.clear_order()
+        self.assertFalse(balloon.isVisible())
+        practice.add_order(-1)
+        self.assertIn("新規に売る", balloon.text())                # s キーは保有の売り
+        practice.clear_order()
+
     def test_finish_returns_to_the_initial_state(self):
         self.start()
         practice, box = self.win.practice, self.win.action_box

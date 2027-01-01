@@ -16,6 +16,7 @@ from .. import practice as pr
 from .. import rules as rl
 from ..data.store import Symbol
 from ..drawings import ShapeBook
+from .balloon import Balloon
 from .costs_dialog import CostsDialog
 from .notes_dialog import NotesDialog
 from .practice_panel import PracticePanel
@@ -36,6 +37,7 @@ class PracticeController(QtCore.QObject):
         self.costs = pr.load_costs(self.costs_file)
         self.book_file = data / "rulebook.json"
         self.book = rl.load_rulebook(self.book_file)
+        self.balloon = Balloon()
         self.rule_mode = "表示"
         self.session: Optional[pr.Session] = self.files.current()
         self.order_side = 0  # +1 買い / -1 売り
@@ -185,6 +187,51 @@ class PracticeController(QtCore.QObject):
             self.window.show_practice_dock()
             self.panel.memo.setFocus()
 
+    # --- 資金不足の知らせ ---
+
+    def _funds_text(self, side: int, lack: pr.Shortage, basis: str) -> str:
+        s = self.session
+        unit = "通貨" if s.fx else "株"
+        verb = "買える" if side > 0 else "売れる"
+        lines = [f"必要なお金：<b>約{lack.need:,.0f}円</b>（{basis}）", f"使えるお金：<b>{lack.free:,.0f}円</b>"]
+        if lack.most:
+            lines.append(f"今の資金で{verb}のは、<b>最大 {lack.most:,}{unit}</b>です。")
+        else:
+            lines.append(f"一番少ない {s.unit:,}{unit} にも足りません。")
+        if side < 0 and not s.fx:
+            lines.append("空売りには、売る金額と同じだけの現金が担保に必要です。")
+        lines.append("資金は、チャートの右クリックの「架空資金の入金」で足せます。")
+        return "<br>".join(lines)
+
+    def check_funds(self, side: int, qty: int, mode: str) -> str:
+        """練習日の終値で計算して、資金が足りなければ知らせる文。足りれば空。"""
+        price, rate = self.latest_price()
+        lack = self.session.shortage(side * qty, mode, price, rate, self.costs)
+        return self._funds_text(side, lack, "今日の終値で計算") if lack else ""
+
+    def _order_warning(self) -> tuple:
+        """入力中の注文の (見出し, 説明)。問題がなければ空。"""
+        qty, side = self.panel.quantity.value(), self.order_side
+        if not (self.active and qty and side):
+            return ()
+        if side < 0 and not self.order_mode and not self.session.fx:
+            held = sum(lot[1] for lot in self.holdings(1))
+            return () if qty <= held else (
+                "保有している株数を超えています",
+                f"保有は {held:,}株です。持っていない株を売るときは、<br>操作の箱の「売る」から「新規に売る」を選んでください。")
+        text = self.check_funds(side, qty, self.order_mode)
+        return ("資金が足りません", text) if text else ()
+
+    def _warn_near_order(self, title: str, text: str, seconds: int = 0) -> None:
+        """注文を入れている場所のそばに、吹き出しを出す。"""
+        box, quantity = self.window.action_box, self.panel.quantity
+        if box.isVisible() and not quantity.hasFocus():
+            self.balloon.point(box.order, box, title, text, seconds)
+        elif quantity.isVisible():
+            self.balloon.point(quantity, quantity, title, text, seconds)
+        else:
+            self.warn(f"{title}\n{text.replace('<br>', chr(10)).replace('<b>', '').replace('</b>', '')}")
+
     def _show_order(self) -> None:
         qty = self.panel.quantity.value()
         if not qty:
@@ -207,6 +254,11 @@ class PracticeController(QtCore.QObject):
         self.window.action_box.order.setText(f"{when}\n{text}" if when else f"次の日：{text}")
         self.window.action_box.adjustSize()
         self._show_rule_check()
+        warning = self._order_warning()
+        if warning:
+            self._warn_near_order(*warning)
+        else:
+            self.balloon.dismiss()
 
     def _fill_time(self) -> str:
         """注文が約定する時。日付だけを見せ、先の株価は見せない。"""
@@ -269,6 +321,10 @@ class PracticeController(QtCore.QObject):
         self.window.chart.setFocus()
         if day.rejected:
             self.window.status.setText(f"注文は約定しませんでした: {day.rejected}")
+            lack = self.session.shortage(day.order, day.mode, day.price, day.rate, self.costs)
+            self._warn_near_order(
+                "資金が足りず、約定しませんでした" if lack else "約定しませんでした",
+                self._funds_text(1 if day.order > 0 else -1, lack, "始値で計算") if lack else day.rejected, 15)
 
     def previous_day(self) -> None:
         if not self.active:
@@ -300,6 +356,8 @@ class PracticeController(QtCore.QObject):
         self.session.deposit(amount)
         self.files.save(self.session)
         self.refresh()
+        self._show_order()  # 資金不足の知らせを計算し直す
+        self.window.action_box.recheck()
 
     def end(self) -> None:
         last = self.store.bars(self.session.symbol, end=self.session.current_date)[-1]
