@@ -197,12 +197,22 @@ class PracticeController(QtCore.QObject):
             text = f"新規売り {qty:,}"
         elif qty and self.order_mode == "close" and self.order_side > 0:
             text = f"買い戻し {qty:,}"
+        ordered = bool(qty and self.order_side and self.active)
+        if ordered:
+            text += "通貨" if self.session.fx else "株"
         if qty and self.order_lots:
             text += "（" + "、".join(f"{d[5:].replace('-', '/')}分 {q:,}" for d, q in self.order_lots) + "）"
-        self.panel.order_label.setText(f"→ {text}")
-        self.window.action_box.order.setText(f"次の日：{text}")
+        when = self._fill_time() if ordered else ""
+        self.panel.order_label.setText(f"{when}\n{text}" if when else f"→ {text}")
+        self.window.action_box.order.setText(f"{when}\n{text}" if when else f"次の日：{text}")
         self.window.action_box.adjustSize()
         self._show_rule_check()
+
+    def _fill_time(self) -> str:
+        """注文が約定する時。日付だけを見せ、先の株価は見せない。"""
+        today = self.session.current_date
+        day = next((b.date for b in self.store.bars(self.session.symbol, start=today) if b.date > today), None)
+        return f"次の日（{day.month}/{day.day} {'月火水木金土日'[day.weekday()]}）の始値で" if day else "次の日の始値で"
 
     def _judge(self, pending: Optional[int] = None, mode: str = "") -> dict:
         s = self.session
