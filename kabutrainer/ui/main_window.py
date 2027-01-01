@@ -145,15 +145,8 @@ class MainWindow(QtWidgets.QMainWindow):
             button = r.add_button(page, text, lambda t=tool: self.chart.set_tool(t))
             button.setCheckable(True)
             self.tool_buttons[tool] = button
-        self.color_button = r.add_button(page, "色", self._pick_shape_color)
-        self.color_button.setToolButtonStyle(QtCore.Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.width_button = r.add_button(page, "太さ", lambda: None)
-        menu = QtWidgets.QMenu(self.width_button)
-        for w in dr.WIDTHS:
-            menu.addAction(f"{w:.0f}", lambda w=w: self.set_shape_width(w))
-        self.width_button.setMenu(menu)
-        self.draw_box.width_button.setMenu(menu)
-        self.width_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
+        r.add_button(page, "元に戻す", self.undo_shapes)
+        r.add_button(page, "複製", self.copy_shape)
         r.add_button(page, "削除", self.delete_shape)
         r.add_button(page, "全消去", self.ask_clear_shapes)
         self._show_tool(self.chart.tool)
@@ -218,29 +211,39 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _build_drawing(self) -> None:
         chart = self.chart
-        color = self.settings.value("shape_color")
-        if color and QtGui.QColor(color).isValid():
-            chart.shape_color = color
-        try:
-            width = float(self.settings.value("shape_width", dr.DEFAULT_WIDTH))
-            chart.shape_width = width if width in dr.WIDTHS else dr.DEFAULT_WIDTH
-        except (TypeError, ValueError):
-            pass
+        chart.style = self._load_style()
+        chart.ask_text = self._ask_text
         box = self.draw_box = DrawBox(chart)
         box.hide()
         self.draw_pos = self.settings.value("draw_box", QtCore.QPoint(360, 70))
         self._tab_before_drawing = 3
         box.tool_chosen.connect(chart.set_tool)
-        box.color.clicked.connect(self._pick_shape_color)
+        box.style_changed.connect(self.set_shape_style)
+        box.color.clicked.connect(lambda: self._pick_shape_color("color"))
+        box.fill_color.clicked.connect(lambda: self._pick_shape_color("fill"))
+        box.icon.textActivated.connect(self._pick_icon)
+        box.edit_text.clicked.connect(self._edit_text)
+        box.price.valueChanged.connect(self._price_typed)
+        for name, check in (("magnet", box.magnet), ("keep_tool", box.keep)):
+            on = self.settings.value(f"draw_{name}", False, bool)
+            setattr(chart, name, on)
+            check.setChecked(on)
+            check.toggled.connect(lambda on, n=name: self._set_draw_option(n, on))
+        box.undo.clicked.connect(self.undo_shapes)
+        box.copy.clicked.connect(self.copy_shape)
         box.delete.clicked.connect(self.delete_shape)
         box.clear.clicked.connect(self.ask_clear_shapes)
         box.finish.clicked.connect(lambda: self.ribbon.setCurrentIndex(self._tab_before_drawing))
         box.moved.connect(self._keep_draw_pos)
+        box.resized.connect(lambda: box.place(self.draw_pos.x(), self.draw_pos.y()))
+        chart.shape_selected.connect(self._show_shape_style)
         chart.shapes_changed.connect(self._save_shapes)
         chart.tool_changed.connect(self._show_tool)
         for key in (QtCore.Qt.Key.Key_Delete, QtCore.Qt.Key.Key_Backspace):  # Mac の delete は Backspace
             QtGui.QShortcut(QtGui.QKeySequence(key), chart, chart.delete_shape,
                             context=QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        QtGui.QShortcut(QtGui.QKeySequence(QtGui.QKeySequence.StandardKey.Undo), chart, self.undo_shapes,
+                        context=QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
 
     def _keep_draw_pos(self) -> None:
         self.draw_pos = self.draw_box.pos()
@@ -271,31 +274,64 @@ class MainWindow(QtWidgets.QMainWindow):
             button.setChecked(key == tool)
         self.draw_box.show_tool(tool)
         if tool:
-            how = "クリック" if tool == dr.HLINE else "ドラッグ"
-            self.status.setText(f"チャートの上を{how}すると{dr.KINDS[tool]}を描きます。「選択」でやめます。")
+            how = "クリック" if tool in dr.ONE_POINT else "ドラッグ"
+            self.status.setText(f"チャートの上を{how}すると{dr.KINDS[tool]}を描きます。Esc か「選択」でやめます。")
+        self._show_shape_style()
+
+    def _load_style(self) -> dict:
+        try:
+            return dr.clean_style(json.loads(self.settings.value("shape_style", "{}")))
+        except (TypeError, ValueError, AttributeError):
+            return {}
 
     def _show_shape_style(self) -> None:
-        pix = QtGui.QPixmap(16, 16)
-        pix.fill(QtGui.QColor(self.chart.shape_color))
-        self.color_button.setIcon(QtGui.QIcon(pix))
-        self.draw_box.show_style(QtGui.QIcon(pix), self.chart.shape_width)
-        self.width_button.setText(f"太さ {self.chart.shape_width:.0f}")
+        shape = self.chart.selected
+        if shape is not None:
+            self.draw_box.show_style(shape.kind, vars(shape), shape.points)
+        else:
+            self.draw_box.show_style(self.chart.tool, self.chart.style, [])
 
-    def _pick_shape_color(self) -> None:
-        now = self.chart.selected.color if self.chart.selected else self.chart.shape_color
-        color = QtWidgets.QColorDialog.getColor(QtGui.QColor(now), self, "図形の色")
+    def _pick_shape_color(self, name: str) -> None:
+        color = QtWidgets.QColorDialog.getColor(
+            QtGui.QColor(self.draw_box.colors[name] or dr.DEFAULT_COLOR), self,
+            "線の色" if name == "color" else "枠の中の色")
         if color.isValid():
-            self.set_shape_color(color.name())
+            self.set_shape_style(name, color.name())
 
-    def set_shape_color(self, color: str) -> None:
-        self.chart.set_shape_color(color)
-        self.settings.setValue("shape_color", color)
-        self._show_shape_style()
+    def set_shape_style(self, name: str, value, done: bool = True) -> None:
+        self.chart.set_style(name, value, done)
+        if done:
+            self.settings.setValue("shape_style", json.dumps(self.chart.style))
+            self._show_shape_style()
 
-    def set_shape_width(self, width: float) -> None:
-        self.chart.set_shape_width(width)
-        self.settings.setValue("shape_width", width)
-        self._show_shape_style()
+    def _set_draw_option(self, name: str, on: bool) -> None:
+        setattr(self.chart, name, on)
+        self.settings.setValue(f"draw_{name}", on)
+
+    def _ask_text(self, text: str) -> str:
+        answer, ok = QtWidgets.QInputDialog.getMultiLineText(self, "文字", "チャートに書く文字", text)
+        return answer[:1000] if ok else ""
+
+    def _edit_text(self) -> None:
+        if self.chart.selected is not None:
+            self.chart.set_text(self._ask_text(self.chart.selected.text))
+
+    def _pick_icon(self, icon: str) -> None:
+        self.chart.icon = icon
+        if self.chart.selected is not None and self.chart.selected.kind == dr.ICON:
+            self.chart.set_text(icon)
+
+    def _price_typed(self, price: float) -> None:
+        if not self.draw_box._loading:
+            self.chart.set_price(price)
+
+    def undo_shapes(self) -> None:
+        if not self.chart.undo_shapes():
+            self.status.setText("元に戻せる図形の変更はありません。")
+
+    def copy_shape(self) -> None:
+        if not self.chart.copy_shape():
+            self.status.setText("複製したい図形を、先にクリックして選んでください。")
 
     def delete_shape(self) -> None:
         if not self.chart.delete_shape():
@@ -307,7 +343,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.status.setText("この銘柄に図形はありません。")
             return
         hidden = count - len(self.chart.shown_shapes)
-        text = f"{self.current.code} {self.current.name} の図形{count}個をすべて消しますか？元には戻せません。"
+        text = f"{self.current.code} {self.current.name} の図形{count}個をすべて消しますか？"
         if hidden:
             text += f"\n（練習日より先の日付のため、今は隠している{hidden}個も消えます）"
         if self.practice._confirm(text):
