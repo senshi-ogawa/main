@@ -176,6 +176,7 @@ def update_prices(
     today: Optional[dt.date] = None,
     progress: Callable[[str], None] = print,
     sleep: Callable[[float], None] = time.sleep,
+    counted: Callable[[int, int], None] = lambda done, total: None,
 ) -> UpdateResult:
     today = today or dt.datetime.now(JST).date()
     result = UpdateResult()
@@ -234,7 +235,8 @@ def update_prices(
         nonlocal done
         done += 1
         if label and (done % PROGRESS_EVERY == 0 or done == total):
-            progress(f"{label} {done}/{total}")
+            progress(f"{label} {done}/{total}（{done / total:.0%}）")
+        counted(done, total)
 
     def save_full(sym: str, refetched: bool = False) -> None:
         df = fetch(sym, None)
@@ -277,7 +279,8 @@ def update_prices(
             if i and pause:
                 sleep(pause)
             save_incremental(sym)
-            tick("差分更新")
+            if sym not in refetch:  # 取り直す銘柄は、取り直しが済んでから数える
+                tick("差分更新")
         for i, sym in enumerate(fresh_syms):
             if (i or known_syms) and pause:
                 sleep(pause)
@@ -289,6 +292,7 @@ def update_prices(
                 if pause:
                     sleep(pause)
                 save_full(sym, refetched=True)
+                tick("取り直し")
     except _Abort:
         pass
     return result

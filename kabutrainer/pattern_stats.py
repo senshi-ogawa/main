@@ -136,7 +136,8 @@ def tally(samples: List[tuple]) -> dict:
 
 def build(db: Path, progress: Callable[[str], None] = lambda _: None,
           per_symbol: int = PER_SYMBOL, limit: Optional[int] = None,
-          workers: Optional[int] = None) -> dict:
+          workers: Optional[int] = None,
+          counted: Callable[[int, int], None] = lambda done, total: None) -> dict:
     with PriceStore(db) as store:
         symbols = [s.symbol for s in store.symbols() if s.kind == "stock"][:limit]
         latest = store.latest_date()
@@ -152,6 +153,8 @@ def build(db: Path, progress: Callable[[str], None] = lambda _: None,
     try:
         for n, got in enumerate(results, 1):
             samples += got
+            if n % 20 == 0 or n == len(jobs):
+                counted(n, len(jobs))
             if n % 100 == 0 or n == len(jobs):
                 progress(f"手法の成績を集計中 {n:,}/{len(jobs):,}銘柄")
     finally:

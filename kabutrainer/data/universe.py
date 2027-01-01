@@ -12,7 +12,7 @@ import re
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Optional
+from typing import Collection, Optional, Sequence
 
 import pandas as pd
 
@@ -33,6 +33,12 @@ FX_UNIT = 1000
 # 市場・商品区分の先頭がこれで始まる銘柄だけを対象にする
 TARGET_MARKETS = ("プライム", "スタンダード")
 
+# TOPIX の規模区分で、時価総額と売買代金の大きい上位100銘柄
+LARGE_SIZES = ("TOPIX Core30", "TOPIX Large70")
+
+# 取得する銘柄の選び方
+LARGE, SECTOR, MARKET, PICK, STORED, ALL = "large", "sector", "market", "pick", "stored", "all"
+
 FX_PAIRS = [
     ("USDJPY=X", "USD/JPY", "米ドル/円"),
     ("EURJPY=X", "EUR/JPY", "ユーロ/円"),
@@ -49,6 +55,20 @@ FX_PAIRS = [
 
 def fx_symbols() -> list[Symbol]:
     return [Symbol(sym, code, name, "為替", "fx", FX_UNIT) for sym, code, name in FX_PAIRS]
+
+
+def select(symbols: Sequence[Symbol], stored: Collection[str], mode: str,
+           values: Collection[str] = (), fx: bool = False) -> list[str]:
+    """選び方に合う銘柄を返す。values は業種名・市場名・銘柄 (7203.T)。fx なら為替も足す。"""
+    wanted = {
+        LARGE: lambda s: s.size in LARGE_SIZES,
+        SECTOR: lambda s: s.sector in values,
+        MARKET: lambda s: s.market in values,
+        PICK: lambda s: s.symbol in values,
+        STORED: lambda s: s.symbol in stored,
+        ALL: lambda s: s.kind == "stock",
+    }[mode]
+    return [s.symbol for s in symbols if wanted(s) or (fx and s.kind == "fx")]
 
 
 def _get(url: str, timeout: float) -> bytes:
@@ -125,7 +145,9 @@ def parse_jpx_list(df: pd.DataFrame) -> list[Symbol]:
             continue
         sector = rec.get("33業種区分")
         sector = "" if sector is None or (isinstance(sector, float) and pd.isna(sector)) or sector == "-" else str(sector)
-        symbols.append(Symbol(f"{code}.T", code, str(rec.get("銘柄名")).strip(), market, "stock", STOCK_UNIT, sector))
+        size = str(rec.get("規模区分") or "")
+        size = size if size.startswith("TOPIX") else ""
+        symbols.append(Symbol(f"{code}.T", code, str(rec.get("銘柄名")).strip(), market, "stock", STOCK_UNIT, sector, size))
     return symbols
 
 
