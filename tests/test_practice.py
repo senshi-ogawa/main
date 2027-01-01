@@ -93,13 +93,13 @@ class TestAccount(unittest.TestCase):
         self.assertAlmostEqual(s.account(costs).realized, 1000 * (149.99 - 140.01))
         self.assertIn("レバレッジ", s.advance(b, 2000, "", costs).rejected)
 
-    def test_average_price_and_partial_sell(self):
+    def test_partial_sell_takes_oldest_first(self):
         s = session()
         b = bars([100, 100, 200, 300, 300])
         for order in (100, 100, -100):
             s.advance(b, order, "", pr.Costs())
         a = s.account(pr.Costs())
-        self.assertEqual((a.qty, a.avg, a.realized), (100, 150, 15_000))
+        self.assertEqual((a.qty, a.avg, a.realized), (100, 200, 20_000))
 
     def test_fee_table_and_save_round_trip(self):
         costs = pr.Costs(tiers=pr.FEE_PRESETS["楽天証券 超割コース（現物・参考値）"])

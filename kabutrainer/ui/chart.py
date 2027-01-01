@@ -1,6 +1,7 @@
 """ローソク足と指標のチャート。
 
-ホイールで拡大縮小、ドラッグかトラックパッドの横スワイプで期間を移動する。
+ホイールで拡大縮小、トラックパッドの横スワイプか Shift + ドラッグで期間を移動する。
+左ドラッグは期間の選択 (網がけと本数の表示)、右クリックはメニュー。
 縦軸は見えている範囲に自動で合わせる。右の価格の目盛りをドラッグかホイールすると手動になる。
 サブ枠 (出来高・RSI など) は横軸を共有し、境界をドラッグして高さを変えられる。
 """
@@ -23,6 +24,8 @@ DOWN = "#1f6fc4"         # 前日比の文字（下げ）
 INITIAL_BARS = 120
 MIN_BARS = 15            # ホイールで拡大できる下限
 RIGHT_SPACE = 3          # 最新の足の右に空ける本数
+SELECTION_COLOR = "#f2c14e"
+SELECTION_ALPHA = 55
 AXIS_WIDTH = 76
 BODY = 0.35              # 足の幅の半分
 
@@ -75,6 +78,27 @@ class ValueAxis(pg.AxisItem):
 
 class TimeViewBox(pg.ViewBox):
     """縦の動きで拡大縮小、トラックパッドの横の動きで期間を移動する。"""
+
+    swept = QtCore.Signal(float, float)          # 左ドラッグした範囲 (始点, 終点の x)
+    clicked = QtCore.Signal()                    # 左クリック
+    menu_asked = QtCore.Signal(float, object)    # 右クリック (x, 画面上の位置)
+
+    def mouseDragEvent(self, ev, axis=None) -> None:
+        shift = ev.modifiers() & QtCore.Qt.KeyboardModifier.ShiftModifier
+        if axis is None and ev.button() == QtCore.Qt.MouseButton.LeftButton and not shift:
+            ev.accept()  # チャートは動かさず、範囲だけ選ぶ
+            self.swept.emit(self.mapToView(ev.buttonDownPos()).x(), self.mapToView(ev.pos()).x())
+        else:
+            super().mouseDragEvent(ev, axis)
+
+    def mouseClickEvent(self, ev) -> None:
+        if ev.button() == QtCore.Qt.MouseButton.RightButton:
+            ev.accept()
+            pos = ev.screenPos()
+            self.menu_asked.emit(self.mapToView(ev.pos()).x(), QtCore.QPoint(int(pos.x()), int(pos.y())))
+        elif ev.button() == QtCore.Qt.MouseButton.LeftButton:
+            ev.accept()
+            self.clicked.emit()
 
     def wheelEvent(self, ev, axis=None) -> None:
         if ev.orientation() == QtCore.Qt.Orientation.Horizontal:
@@ -181,6 +205,10 @@ class Pane:
             angle=90, movable=False, pen=pg.mkPen("#888888", style=QtCore.Qt.PenStyle.DashLine))
         self.cursor.hide()
         self.plot.addItem(self.cursor, ignoreBounds=True)
+        self.region = pg.LinearRegionItem(movable=False, pen=pg.mkPen(None))
+        self.region.setZValue(-20)
+        self.region.hide()
+        self.plot.addItem(self.region, ignoreBounds=True)
         self.series: List[np.ndarray] = []
         self.label = pg.TextItem(anchor=(0, 0))
         self.label.setParentItem(self.plot.getViewBox())
@@ -188,6 +216,8 @@ class Pane:
 
 
 class ChartView(QtWidgets.QWidget):
+    menu_asked = QtCore.Signal(int, object)  # 右クリックした足の番号, 画面上の位置
+
     def __init__(self, parent: Optional[QtWidgets.QWidget] = None) -> None:
         super().__init__(parent)
         self.data: Optional[ChartData] = None
@@ -200,6 +230,9 @@ class ChartView(QtWidgets.QWidget):
         self.marks: list = []
         self.memos: list = []
         self.memo_mode = "全文"
+        self.selection: Optional[tuple] = None  # 選択中の足の番号 (最初, 最後)
+        self.selection_color = SELECTION_COLOR
+        self.selection_label: Optional[QtWidgets.QLabel] = None
         self.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
 
         self.info = QtWidgets.QLabel()
@@ -237,6 +270,17 @@ class ChartView(QtWidgets.QWidget):
             pane.widget.scene().sigMouseMoved.connect(
                 lambda pos, p=pane: self._mouse_moved(p, pos))
             pane.plot.showAxis("bottom", n == len(self.panes) - 1)
+            box = pane.plot.getViewBox()
+            box.swept.connect(self.select_range)
+            box.clicked.connect(self.clear_selection)
+            box.menu_asked.connect(self._menu_asked)
+        self.selection = None
+        self.selection_label = QtWidgets.QLabel(self.panes[0].widget)
+        self.selection_label.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.selection_label.setStyleSheet(
+            "background:white; border:1px solid #888; border-radius:4px; padding:3px 8px;"
+            "color:black; font-weight:bold;")
+        self.selection_label.hide()
         self.panes[0].value_axis.zoomed.connect(self.zoom_y)
         self.splitter.setSizes([400] + [100] * (len(self.panes) - 1))
 
@@ -387,11 +431,75 @@ class ChartView(QtWidgets.QWidget):
         self.auto_y = True
         self._fit_y()
 
+    # --- 期間の選択と右クリック ---
+
+    def select_range(self, x0: float, x1: float) -> None:
+        """x0 から x1 までにある足を選ぶ。"""
+        if not self.data:
+            return
+        n = len(self.data)
+        first, last = sorted((int(round(x0)), int(round(x1))))
+        if last < 0 or first >= n:
+            self.clear_selection()
+            return
+        self.selection = max(0, first), min(n - 1, last)
+        self._show_selection()
+
+    def clear_selection(self) -> None:
+        self.selection = None
+        for pane in self.panes:
+            pane.region.hide()
+        if self.selection_label:
+            self.selection_label.hide()
+
+    def set_selection_color(self, color: str) -> None:
+        self.selection_color = color
+        if self.selection:
+            self._show_selection()
+
+    @property
+    def selection_text(self) -> str:
+        if not self.selection or not self.data:
+            return ""
+        first, last = self.selection
+        return (f"{last - first + 1:,}本（{self.data.dates[first]:%Y/%m/%d}"
+                f" 〜 {self.data.dates[last]:%Y/%m/%d}）")
+
+    def _show_selection(self) -> None:
+        first, last = self.selection
+        color = QtGui.QColor(self.selection_color)
+        color.setAlpha(SELECTION_ALPHA)
+        for pane in self.panes:
+            pane.region.setBrush(pg.mkBrush(color))
+            pane.region.setRegion((first - 0.5, last + 0.5))
+            pane.region.show()
+        label = self.selection_label
+        label.setText(self.selection_text)
+        label.adjustSize()
+        self._place_selection_label()
+        label.show()
+
+    def _place_selection_label(self) -> None:
+        if not self.selection:
+            return
+        pane = self.panes[0]
+        middle = QtCore.QPointF(sum(self.selection) / 2, self.price.viewRange()[1][1])
+        x = pane.widget.mapFromScene(self.price.getViewBox().mapViewToScene(middle)).x()
+        label = self.selection_label
+        x = max(0, min(x - label.width() // 2, pane.widget.width() - label.width()))
+        label.move(x, 24)
+
+    def _menu_asked(self, x: float, pos) -> None:
+        i = int(round(x))
+        if self.data and 0 <= i < len(self.data):
+            self.menu_asked.emit(i, pos)
+
     def _x_changed(self, box, *_args) -> None:
         if self._syncing or not self.data:
             return
         self._sync_x(box)
         self._fit_y()
+        self._place_selection_label()
 
     def _sync_x(self, source=None) -> None:
         source = source or self.price.getViewBox()
