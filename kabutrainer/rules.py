@@ -1,0 +1,223 @@
+"""取引ルール（自由記述と条件式）と、取引のコツ帳。画面 (Qt) には依存しない。
+
+条件式のルールは「判断した日の終値まで」の値で判定する。結果は保存せず毎回計算するので、
+ルールを変えると、取引開始日からの全日が新しいルールで評価し直される。
+"""
+from __future__ import annotations
+
+import json
+import uuid
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence
+
+import numpy as np
+
+from . import indicators as ind
+from .chart_data import ChartData
+
+OK, NG = "ルール内", "ルール外"
+
+# 種類: (表示, 条件を使うか)
+KINDS = {
+    "buy_only": ("買ってよいのは次のときだけ", True),
+    "no_buy": ("次のときは買わない", True),
+    "sell_only": ("売ってよいのは次のときだけ", True),
+    "no_sell": ("次のときは売らない", True),
+    "must_sell": ("次のときは売る（買いの保有がある場合）", True),
+    "must_buy": ("次のときは買い戻す（売り建てがある場合）", True),
+    "max_buy": ("1回の買いは現金の何%まで", False),
+}
+# 比べるもの: (表示, 数値の欄の意味, 初期値)。意味が空なら数値は使わない
+OPERANDS = {
+    "close": ("終値", "", 0), "open": ("始値", "", 0), "high": ("高値", "", 0),
+    "low": ("安値", "", 0), "volume": ("出来高", "", 0),
+    "sma": ("移動平均線 SMA", "日", 25), "ema": ("指数平滑移動平均 EMA", "日", 25),
+    "wma": ("加重移動平均 WMA", "日", 25),
+    "bb_upper": ("ボリンジャー上（2σ）", "日", 20), "bb_lower": ("ボリンジャー下（2σ）", "日", 20),
+    "sar": ("パラボリックSAR", "", 0),
+    "tenkan": ("一目の転換線", "", 0), "kijun": ("一目の基準線", "", 0),
+    "rsi": ("RSI", "日", 14), "macd": ("MACD", "", 0), "signal": ("MACDシグナル", "", 0),
+    "stoch_k": ("ストキャス %K", "日", 14), "stoch_d": ("ストキャス %D", "日", 14),
+    "loss": ("含み損（%）", "", 0), "gain": ("含み益（%）", "", 0),
+    "number": ("数値", "値", 70),
+}
+OPS = {"gt": "より大きい", "ge": "以上", "lt": "より小さい", "le": "以下",
+       "cross_up": "を上に抜けた", "cross_down": "を下に抜けた"}
+THEMES = ["エントリー", "損切り", "利益確定", "資金管理", "心構え", "その他"]
+
+
+def _new_id() -> str:
+    return uuid.uuid4().hex
+
+
+@dataclass
+class Rule:
+    kind: str
+    left: str = "close"
+    left_n: float = 0
+    op: str = "gt"
+    right: str = "number"
+    right_n: float = 0     # 比べる相手の日数、または数値。max_buy では上限の%
+    enabled: bool = True
+    id: str = field(default_factory=_new_id)
+
+    @property
+    def text(self) -> str:
+        if self.kind == "max_buy":
+            return f"1回の買いは現金の{self.right_n:g}%まで"
+        cond = f"{_name(self.left, self.left_n)} が {_name(self.right, self.right_n)} {OPS[self.op]}"
+        return f"{KINDS[self.kind][0]}：{cond}"
+
+
+def _name(key: str, n: float) -> str:
+    label, unit, _ = OPERANDS[key]
+    if key == "number":
+        return f"{n:g}"
+    return f"{label} {n:g}日" if unit else label
+
+
+@dataclass
+class Note:
+    theme: str
+    title: str = ""
+    body: str = ""
+    id: str = field(default_factory=_new_id)
+
+
+@dataclass
+class Rulebook:
+    text: str = ""                                   # 自由記述のルール
+    rules: List[Rule] = field(default_factory=list)  # 条件式のルール
+    notes: List[Note] = field(default_factory=list)  # コツ帳
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Rulebook":
+        rules = [Rule(**r) for r in data.get("rules", [])]
+        if any(r.kind not in KINDS or r.left not in OPERANDS or r.right not in OPERANDS
+               or r.op not in OPS for r in rules):
+            raise ValueError("取引ルールの形式が違います。")
+        return cls(str(data.get("text", "")), rules, [Note(**n) for n in data.get("notes", [])])
+
+    def merge(self, other: "Rulebook") -> None:
+        """読み込んだファイルのうち、まだ無いルールとコツだけを足す。"""
+        for mine, theirs in ((self.rules, other.rules), (self.notes, other.notes)):
+            have = {x.id for x in mine}
+            mine.extend(x for x in theirs if x.id not in have)
+        if not self.text.strip():
+            self.text = other.text
+
+
+def load_rulebook(path: Path) -> Rulebook:
+    try:
+        return Rulebook.from_dict(json.loads(path.read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        return Rulebook()
+    except (OSError, ValueError, TypeError, AttributeError):
+        path.replace(path.with_suffix(".broken"))  # 次の保存で消さないように残す
+        return Rulebook()
+
+
+def save_rulebook(path: Path, book: Rulebook) -> None:
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(book.to_dict(), ensure_ascii=False, indent=1), encoding="utf-8")
+    temp.replace(path)
+
+
+def notes_text(notes: Sequence[Note]) -> str:
+    """AIの参照資料にするためのテキスト。テーマごとにまとめる。"""
+    themes = list(THEMES) + [n.theme for n in notes if n.theme not in THEMES]
+    lines = ["# 取引のコツ帳"]
+    for theme in dict.fromkeys(themes):
+        group = [n for n in notes if n.theme == theme]
+        if group:
+            lines += ["", f"## {theme}"]
+            for n in group:
+                lines += ["", f"### {n.title or '（題なし）'}", n.body.strip()]
+    return "\n".join(lines) + "\n"
+
+
+class Series:
+    """日足から、比べる値の列を必要になったときに計算する。"""
+
+    def __init__(self, data: ChartData) -> None:
+        self.data = data
+        self.cache: Dict[tuple, np.ndarray] = {}
+
+    def get(self, key: str, n: float) -> np.ndarray:
+        if (key, n) not in self.cache:
+            self.cache[key, n] = self._compute(key, n)
+        return self.cache[key, n]
+
+    def _compute(self, key: str, n: float) -> np.ndarray:
+        d, p = self.data, max(1, int(n))
+        if key in ("close", "open", "high", "low", "volume"):
+            return np.asarray(getattr(d, key), dtype=float)
+        if key == "number":
+            return np.full(len(d), float(n))
+        if key in ("sma", "ema", "wma"):
+            return getattr(ind, key)(d.close, p)
+        if key in ("bb_upper", "bb_lower"):
+            return ind.bollinger(d.close, p, 2.0)[1 if key == "bb_upper" else 2]
+        if key == "sar":
+            return ind.parabolic_sar(d.high, d.low, 0.02, 0.2)
+        if key in ("tenkan", "kijun"):
+            return ind.ichimoku(d.high, d.low, d.close, 9, 26, 52)[0 if key == "tenkan" else 1]
+        if key == "rsi":
+            return ind.rsi(d.close, p)
+        if key in ("macd", "signal"):
+            return ind.macd(d.close, 12, 26, 9)[0 if key == "macd" else 1]
+        return ind.stochastics(d.high, d.low, d.close, p, 3, 3)[0 if key == "stoch_k" else 1]
+
+
+def _condition(rule: Rule, series: Series, i: int, qty: int, avg: float) -> Optional[bool]:
+    """i 日目の終値時点で条件が成り立つか。計算できなければ None。"""
+
+    def value(key: str, n: float, at: int) -> float:
+        if key in ("loss", "gain"):
+            if not qty or not avg:
+                return float("nan")
+            pct = (series.data.close[at] / avg - 1) * 100 * (1 if qty > 0 else -1)
+            return max(0.0, -pct if key == "loss" else pct)
+        return float(series.get(key, n)[at])
+
+    a, b = value(rule.left, rule.left_n, i), value(rule.right, rule.right_n, i)
+    if not np.isfinite(a) or not np.isfinite(b):
+        return None
+    if rule.op in ("cross_up", "cross_down"):
+        if i == 0:
+            return None
+        a0, b0 = value(rule.left, rule.left_n, i - 1), value(rule.right, rule.right_n, i - 1)
+        if not np.isfinite(a0) or not np.isfinite(b0):
+            return None
+        return (a0 <= b0 and a > b) if rule.op == "cross_up" else (a0 >= b0 and a < b)
+    return bool({"gt": a > b, "ge": a >= b, "lt": a < b, "le": a <= b}[rule.op])
+
+
+def violations(rules: Sequence[Rule], series: Series, i: int, order: int,
+               qty: int, avg: float, cash: float, rate: float = 1.0) -> List[str]:
+    """i 日目の判断 order が破っているルールの文章。qty などは判断した時点の口座。"""
+    out = []
+    for rule in rules:
+        if not rule.enabled:
+            continue
+        if rule.kind == "max_buy":
+            amount = order * float(series.data.close[i]) * rate
+            if order > 0 and amount > max(cash, 0) * rule.right_n / 100:
+                out.append(rule.text)
+            continue
+        met = _condition(rule, series, i, qty, avg)
+        if met is None:
+            continue
+        broken = {
+            "buy_only": order > 0 and not met, "no_buy": order > 0 and met,
+            "sell_only": order < 0 and not met, "no_sell": order < 0 and met,
+            "must_sell": qty > 0 and met and order >= 0,
+            "must_buy": qty < 0 and met and order <= 0,
+        }[rule.kind]
+        if broken:
+            out.append(rule.text)
+    return out

@@ -12,11 +12,15 @@ from typing import List, Optional
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import practice as pr
+from .. import rules as rl
 from ..data.store import Symbol
 from .costs_dialog import CostsDialog
+from .notes_dialog import NotesDialog
 from .practice_panel import PracticePanel
+from .rules_dialog import RulesDialog
 
 MEMO_MODES = ("全文", "T", "非表示")
+RULE_MODES = ("表示", "アイコンのみ", "非表示")
 
 
 class PracticeController(QtCore.QObject):
@@ -28,6 +32,9 @@ class PracticeController(QtCore.QObject):
         self.files = pr.SessionFiles(data / "practices")
         self.costs_file = data / "costs.json"
         self.costs = pr.load_costs(self.costs_file)
+        self.book_file = data / "rulebook.json"
+        self.book = rl.load_rulebook(self.book_file)
+        self.rule_mode = "表示"
         self.session: Optional[pr.Session] = self.files.current()
         self.order_side = 0  # +1 買い / -1 売り
         self.memo_mode = "全文"
@@ -60,6 +67,9 @@ class PracticeController(QtCore.QObject):
             return None
         return next((s for s in self.store.symbols(active_only=False)
                      if s.symbol == self.session.symbol), None)
+
+    def rate_for(self, session):
+        return lambda date, opening=False: self.rate(date, opening, session.symbol)
 
     def rate(self, date: dt.date, opening: bool = False, symbol: str = "") -> float:
         """価格の通貨から円への換算。円建て以外の為替ペアは、ドル円を使う。"""
@@ -133,6 +143,31 @@ class PracticeController(QtCore.QObject):
         else:
             text = f"{'買い' if self.order_side > 0 else '売り'} {qty:,}"
         self.panel.order_label.setText(f"→ {text}")
+        self._show_rule_check()
+
+    def _judge(self, pending: Optional[int] = None) -> dict:
+        s = self.session
+        bars = self.store.bars(s.symbol, end=s.current_date)
+        return pr.judge(s, bars, self.costs, self.book, pending, self.rate)
+
+    def _show_rule_check(self) -> None:
+        """入力中の注文がルールに沿っているか。売買は止めない。"""
+        label = self.panel.rule_label
+        qty = self.panel.quantity.value()
+        broken = None
+        if self.active and self.rule_mode != "非表示" and (not qty or self.order_side):
+            judged = self._judge(self.order_side * qty)
+            broken = judged.get(self.session.current)
+        # 何もしていない日は、守れていない「売る」ルールがあるときだけ知らせる
+        if broken is None or (not qty and not broken):
+            label.clear()
+            label.setToolTip("")
+            return
+        full = f"{rl.NG}：{'／'.join(broken)}" if broken else rl.OK
+        short = "✕" if broken else "○"
+        label.setText(full if self.rule_mode == "表示" else short)
+        label.setToolTip(full)
+        label.setStyleSheet(f"color: {'#c0392b' if broken else '#2c7a4b'}")
 
     def advance(self) -> pr.Day:
         """今の入力で翌日へ進む。誤りは ValueError。"""
@@ -212,6 +247,7 @@ class PracticeController(QtCore.QObject):
             w.setEnabled(self.active)
         p.history.clear()
         if s is None:
+            p.rule_label.clear()
             p.summary.setText("上の情報バーで開始日を選び、「取引を始める」を押してください。")
             p.order_label.clear()
             self.window.show_account("―", "―", "―")
@@ -231,13 +267,22 @@ class PracticeController(QtCore.QObject):
             f"（実現 {a.realized:+,.0f}、手数料 {a.fees:,.0f}、税金 {a.tax:,.0f}）")
         self.window.show_account(s.current.replace("-", "/"), f"{a.cash:,.0f}円",
                                  f"{a.equity(price, rate, s.fx):,.0f}円")
+        judged = self._judge() if self.rule_mode != "非表示" else {}
+        p.history.setColumnHidden(4, not judged)
         for d in reversed(s.days):
             price_text = f"{d.price:,.5g}" if d.order and not d.rejected else ""
             note = "／".join(t for t in (d.memo, d.rejected) if t)
+            mark, tip = "", ""
+            if d.date in judged:
+                broken = judged[d.date]
+                mark = (rl.NG if broken else rl.OK) if self.rule_mode == "表示" \
+                    else ("✕" if broken else "○")
+                tip = "\n".join(broken) or rl.OK
             row = QtWidgets.QTreeWidgetItem(
                 [d.date[2:].replace("-", "/"), d.action,
-                 f"{abs(d.order):,}" if d.order else "", price_text, note])
-            row.setToolTip(4, note)
+                 f"{abs(d.order):,}" if d.order else "", price_text, mark, note])
+            row.setToolTip(4, tip)
+            row.setToolTip(5, note)
             p.history.addTopLevelItem(row)
         self._show_order()
 
@@ -308,6 +353,29 @@ class PracticeController(QtCore.QObject):
         self.window.reload(keep_width=True)
         self.window.status.setText(f"理由メモの表示: {self.memo_mode}")
 
+    # --- 取引ルールとコツ帳 ---
+
+    def save_book(self) -> None:
+        rl.save_rulebook(self.book_file, self.book)
+        self.refresh()
+
+    def edit_rules(self) -> None:
+        dialog = RulesDialog(self.book, self.window)
+        if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
+            self.book.text, self.book.rules = dialog.text, dialog.rules
+            self.save_book()
+
+    def edit_notes(self) -> None:
+        dialog = NotesDialog(self.book.notes, self.window)
+        dialog.exec()
+        self.book.notes = dialog.notes
+        self.save_book()
+
+    def cycle_rule_mode(self) -> None:
+        self.rule_mode = RULE_MODES[(RULE_MODES.index(self.rule_mode) + 1) % len(RULE_MODES)]
+        self.refresh()
+        self.window.status.setText(f"ルール適合の表示: {self.rule_mode}")
+
     # --- 記録ファイル ---
 
     def _save_path(self, name: str, kind: str) -> Optional[Path]:
@@ -322,12 +390,14 @@ class PracticeController(QtCore.QObject):
         s = self.session
         path = self._save_path(f"取引_{s.code.replace('/', '')}_{s.start}.json", "記録ファイル (*.json)")
         if path:
-            path.write_text(json.dumps(s.to_dict(), ensure_ascii=False, indent=1), encoding="utf-8")
+            data = {**s.to_dict(), "rulebook": self.book.to_dict()}
+            path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
 
     def export_all(self) -> None:
         path = self._save_path("取引_すべて.json", "記録ファイル (*.json)")
         if path:
-            data = {"sessions": [s.to_dict() for s in self.files.load_all()]}
+            data = {"sessions": [s.to_dict() for s in self.files.load_all()],
+                    "rulebook": self.book.to_dict()}
             path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
 
     def export_for_ai(self) -> None:
@@ -337,18 +407,28 @@ class PracticeController(QtCore.QObject):
         s = self.session
         path = self._save_path(f"AI評価_{s.code.replace('/', '')}_{s.start}.txt", "テキスト (*.txt)")
         if path:
-            path.write_text(pr.export_text(s, self.store.bars(s.symbol), self.costs), encoding="utf-8")
+            with_notes = bool(self.book.notes) and self._confirm(
+                "コツ帳の内容を「評価の観点」として付けますか？")
+            text = pr.export_text(s, self.store.bars(s.symbol), self.costs, self.book,
+                                  with_notes, self.rate_for(s))
+            path.write_text(text, encoding="utf-8")
 
     def import_records(self, path: Path, overwrite) -> int:
         """記録ファイルを読み込む。overwrite(session) が True なら同じ取引を上書きする。"""
         data = json.loads(path.read_text(encoding="utf-8"))
         items: List[dict] = data["sessions"] if "sessions" in data else [data]
-        sessions = [pr.Session.from_dict(d) for d in items]  # 全部読めてから保存する
+        # 全部読めてから保存する
+        sessions = [pr.Session.from_dict({k: v for k, v in d.items() if k != "rulebook"})
+                    for d in items]
+        book = rl.Rulebook.from_dict(data["rulebook"]) if "rulebook" in data else None
         count = 0
         for s in sessions:
             if not self.files.exists(s.id) or overwrite(s):
                 self.files.save(s)
                 count += 1
+        if book:
+            self.book.merge(book)
+            self.save_book()
         return count
 
     def ask_import(self) -> None:

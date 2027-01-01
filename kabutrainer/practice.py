@@ -15,7 +15,9 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence
 
+from .chart_data import ChartData
 from .data.store import Bar
+from .rules import NG, OK, Rulebook, Series, notes_text, violations
 
 FORMAT_VERSION = 1
 
@@ -132,12 +134,14 @@ class Session:
             raise ValueError("入金額は1円以上にしてください。")
         self.deposits.append([self.current, amount])
 
-    def account(self, costs: Costs) -> Account:
-        """入金と約定を日付順にたどって、今の口座を作る。"""
+    def account(self, costs: Costs, upto: str = "9999") -> Account:
+        """入金と約定を日付順にたどって、upto の日の時点の口座を作る。"""
         a = Account()
         events = [(d, 0, amount) for d, amount in self.deposits]
         events += [(d.fill_date, 1, d) for d in self.days if d.order and not d.rejected]
-        for _, kind, item in sorted(events, key=lambda e: e[:2]):
+        for date, kind, item in sorted(events, key=lambda e: e[:2]):
+            if date > upto:
+                break
             if kind == 0:
                 a.cash += item
                 a.deposited += item
@@ -278,7 +282,32 @@ class SessionFiles:
         return next((s for s in self.load_all() if s.id == wanted), None)
 
 
-def export_text(session: Session, bars: Sequence[Bar], costs: Costs) -> str:
+def judge(session: Session, bars: Sequence[Bar], costs: Costs, book: Rulebook,
+          pending: Optional[int] = None,
+          rate: Callable[[dt.date, bool], float] = lambda d, opening: 1.0) -> dict:
+    """日付ごとの、破っている条件式ルールの一覧。pending は今日の入力中の注文。
+
+    条件式のルールがなければ空の辞書。
+    """
+    if not any(r.enabled for r in book.rules) or not bars:
+        return {}
+    series = Series(ChartData.from_bars(bars))
+    index = {b.date.isoformat(): i for i, b in enumerate(bars)}
+    orders = [(d.date, d.order) for d in session.days]
+    if pending is not None:
+        orders.append((session.current, pending))
+    out = {}
+    for date, order in orders:
+        if date in index:
+            a = session.account(costs, date)
+            out[date] = violations(book.rules, series, index[date], order, a.qty, a.avg, a.cash,
+                                   rate(dt.date.fromisoformat(date), False))
+    return out
+
+
+def export_text(session: Session, bars: Sequence[Bar], costs: Costs,
+                book: Optional[Rulebook] = None, with_notes: bool = False,
+                rate_of: Callable[[dt.date, bool], float] = lambda d, opening: 1.0) -> str:
     """AIに貼り付けて評価してもらうための文章。"""
     end = session.ended or session.current
     upto = [b for b in bars if session.start <= b.date.isoformat() <= end]
@@ -292,8 +321,16 @@ def export_text(session: Session, bars: Sequence[Bar], costs: Costs) -> str:
         f"取引終了日: {session.ended or f'（練習中。{session.current} まで）'}",
         "入金: " + "、".join(f"{d} に {v:,.0f}円" for d, v in session.deposits),
         "約定は、判断した日の翌日の始値です。", "",
-        "## 日ごとの判断",
     ]
+    book = book or Rulebook()
+    judged = judge(session, [b for b in bars if b.date.isoformat() <= end], costs, book, rate=rate_of)
+    active = [r.text for r in book.rules if r.enabled]
+    if book.text.strip() or active:
+        lines += ["## 自分の取引ルール"]
+        if book.text.strip():
+            lines += [book.text.strip()]
+        lines += [f"- {t}（条件式）" for t in active] + [""]
+    lines += ["## 日ごとの判断"]
     for d in session.days:
         text = f"{d.date} {d.action}"
         if d.order:
@@ -301,6 +338,9 @@ def export_text(session: Session, bars: Sequence[Bar], costs: Costs) -> str:
                 else f" {abs(d.order):,} → 約定せず（{d.rejected}）"
         if d.memo:
             text += f" ／理由: {d.memo}"
+        if d.date in judged:
+            broken = judged[d.date]
+            text += f" ／{NG}: {'、'.join(broken)}" if broken else f" ／{OK}"
         lines.append(text)
     lines += ["", "## この期間の値動き（日付,始値,高値,安値,終値,出来高）"]
     lines += [f"{b.date},{b.open:g},{b.high:g},{b.low:g},{b.close:g},{b.volume}" for b in upto]
@@ -311,4 +351,6 @@ def export_text(session: Session, bars: Sequence[Bar], costs: Costs) -> str:
         f"手数料: {a.fees:,.0f}円 ／ 税金: {a.tax:,.0f}円",
         f"最終の損益: {session.profit(price, rate, costs):+,.0f}円",
     ]
+    if with_notes and book.notes:
+        lines += ["", "次のコツ帳の内容を、評価の観点にしてください。", "", notes_text(book.notes).rstrip()]
     return "\n".join(lines) + "\n"

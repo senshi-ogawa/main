@@ -23,15 +23,17 @@ class PracticePanel(QtWidgets.QWidget):
         self.quantity.setRange(0, 100_000_000)
         self.quantity.setGroupSeparatorShown(True)
         self.order_label = QtWidgets.QLabel()
+        self.rule_label = QtWidgets.QLabel()
+        self.rule_label.setWordWrap(True)
         self.memo = QtWidgets.QLineEdit()
         self.memo.setPlaceholderText("理由メモ (m)。空欄でも進めます")
         self.next = _button("次の日へ (→)")
         self.end = _button("取引を終了")
         self.history = QtWidgets.QTreeWidget()
-        self.history.setHeaderLabels(["判断日", "判断", "数量", "約定価格", "理由・結果"])
+        self.history.setHeaderLabels(["判断日", "判断", "数量", "約定価格", "ルール", "理由・結果"])
         self.history.setRootIsDecorated(False)
         self.history.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
-        for col, width in enumerate((84, 74, 52, 70)):
+        for col, width in enumerate((68, 74, 40, 58, 72)):
             self.history.setColumnWidth(col, width)
 
         choose = QtWidgets.QHBoxLayout()
@@ -49,6 +51,7 @@ class PracticePanel(QtWidgets.QWidget):
         layout.addWidget(self.summary)
         layout.addLayout(choose)
         layout.addLayout(amount)
+        layout.addWidget(self.rule_label)
         layout.addWidget(self.memo)
         layout.addLayout(bottom)
         layout.addWidget(self.history, 1)

@@ -136,14 +136,15 @@ class MainWindow(QtWidgets.QMainWindow):
         r.add_button(page, "縮小", lambda: self.chart.zoom_x(1 / 0.7))
         r.add_button(page, "自動調整", self.chart.fit)
         r.add_button(page, "理由メモの表示", practice.cycle_memo_mode)
+        r.add_button(page, "ルール適合の表示", practice.cycle_rule_mode)
         r.add_button(page, "練習パネルの表示切り替え",
                      lambda: self.practice_dock.setVisible(not self.practice_dock.isVisible()))
         r.add_button(page, "銘柄一覧の表示切り替え",
                      lambda: self.dock.setVisible(not self.dock.isVisible()))
         r.add_button(page, "配置を初期状態に戻す", self.reset_layout)
         page = r.add_page("ノート")
-        for text in ("取引ルール", "取引のコツ帳"):
-            r.add_button(page, text, later="次の更新")
+        r.add_button(page, "取引ルール", practice.edit_rules)
+        r.add_button(page, "取引のコツ帳", practice.edit_notes)
         page = r.add_page("設定")
         r.add_button(page, "手数料と税金", practice.edit_costs)
         r.add_button(page, "FXのスプレッド", practice.edit_costs)
