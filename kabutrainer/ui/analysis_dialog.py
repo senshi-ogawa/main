@@ -81,6 +81,7 @@ class AnalysisDialog(QtWidgets.QDialog):
         layout.addWidget(note)
         layout.addLayout(bottom)
         self.tree.currentItemChanged.connect(lambda item, _old: self._show(item))
+        self.tree.itemClicked.connect(lambda item, _col: self._show(item))  # 同じ行でも、もう一度示す
         self.finished.connect(lambda _: self.chart.clear_hint())
         if firsts:
             self.tree.setCurrentItem(firsts[0])
@@ -98,7 +99,7 @@ class AnalysisDialog(QtWidgets.QDialog):
         self.detail.setText(f"<b>{f.name}</b>（{f.grade}、近さ {f.score}%）<br>{f.reading}"
                             f"<br><b>確かめる点：</b>{f.check}"
                             + (f"<br>{self.stats.sentence(f)}" if self.stats else ""))
-        self.chart.show_hint(f.points, f.lines)
+        self.chart.show_hint(f.points, f.lines, f.name.split("（")[0])
 
     def text(self) -> str:
         return as_text(self.result_data, self.title, self.dates, self.stats)

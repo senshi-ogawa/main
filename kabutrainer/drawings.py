@@ -32,7 +32,46 @@ WRITTEN = (TEXT, ICON)
 DASHES = {"solid": "実線", "dash": "破線", "dot": "点線", "dashdot": "一点鎖線", "dashdotdot": "二点鎖線"}
 EXTENDS = {"": "なし", "left": "左", "right": "右", "both": "両方"}
 HEADS = {"end": "終点", "start": "始点", "both": "両端"}
-ICONS = "▲▼▶◀★●■◆⚑✔✕！？"
+LOOKS = {"solid": "塗りつぶし", "outline": "枠だけ", "both": "枠と中を別の色"}
+
+
+def _regular(n: int, turn: float = 0.0, inner: float = 0.0) -> list:
+    """正 n 角形。inner を渡すと、その割合だけへこんだ星形。"""
+    steps = 2 * n if inner else n
+    return [(r * math.sin(2 * math.pi * k / steps + turn), -r * math.cos(2 * math.pi * k / steps + turn))
+            for k in range(steps) for r in (inner if inner and k % 2 else 1.0,)]
+
+
+def _turned(points: list, quarter: int) -> list:
+    """90度ずつ右へ回す。"""
+    for _ in range(quarter % 4):
+        points = [(-y, x) for x, y in points]
+    return points
+
+
+def _heart() -> list:
+    turns = [2 * math.pi * k / 48 for k in range(48)]
+    return [(math.sin(t) ** 3, -(13 * math.cos(t) - 5 * math.cos(2 * t) - 2 * math.cos(3 * t) - math.cos(4 * t) + 2.5) / 16)
+            for t in turns]
+
+
+_TRIANGLE = [(0, -0.9), (1, 0.85), (-1, 0.85)]
+_ARROW = [(0, -1), (0.9, -0.05), (0.38, -0.05), (0.38, 1), (-0.38, 1), (-0.38, -0.05), (-0.9, -0.05)]
+_PLUS = [(-0.3, -1), (0.3, -1), (0.3, -0.3), (1, -0.3), (1, 0.3), (0.3, 0.3),
+         (0.3, 1), (-0.3, 1), (-0.3, 0.3), (-1, 0.3), (-1, -0.3), (-0.3, -0.3)]
+# アイコンの形。中心が (0, 0)、大きさが -1 から 1 で、y は下向き。記号は記録に使う
+ICONS: Dict[str, Tuple[str, list]] = {
+    "●": ("丸", _regular(48)), "■": ("四角", [(-0.88, -0.88), (0.88, -0.88), (0.88, 0.88), (-0.88, 0.88)]),
+    "◆": ("ひし形", _regular(4)), "⬟": ("五角形", _regular(5)), "⬢": ("六角形", _regular(6)),
+    "★": ("星", _regular(5, inner=0.42)), "♥": ("ハート", _heart()),
+    "▲": ("三角（上）", _TRIANGLE), "▼": ("三角（下）", _turned(_TRIANGLE, 2)),
+    "▶": ("三角（右）", _turned(_TRIANGLE, 1)), "◀": ("三角（左）", _turned(_TRIANGLE, 3)),
+    "⬆": ("矢印（上）", _ARROW), "⬇": ("矢印（下）", _turned(_ARROW, 2)),
+    "➡": ("矢印（右）", _turned(_ARROW, 1)), "⬅": ("矢印（左）", _turned(_ARROW, 3)),
+    "✚": ("十字", _PLUS), "✕": ("バツ", [((x - y) * 0.7071, (x + y) * 0.7071) for x, y in _PLUS]),
+    "✔": ("チェック", [(-1, 0.1), (-0.65, -0.25), (-0.3, 0.15), (0.65, -0.8), (1, -0.45), (-0.3, 0.9)]),
+    "⚑": ("旗", [(-0.8, -1), (0.95, -0.45), (-0.55, 0.15), (-0.55, 1), (-0.8, 1)]),
+}
 FIB_LEVELS = {3: (0.382, 0.5, 0.618), 5: (0.236, 0.382, 0.5, 0.618, 0.764)}
 GANN_RATIOS = ((1, 8), (1, 4), (1, 3), (1, 2), (1, 1), (2, 1), (3, 1), (4, 1), (8, 1))
 DEFAULT_COLOR = "#1f6fc4"
@@ -58,7 +97,8 @@ class Shape:
     head_width: float = 14.0
     extend: str = ""
     levels: int = 5                       # フィボナッチの線の数
-    size: int = 16                        # 文字の大きさ
+    size: int = 16                        # 文字とアイコンの大きさ
+    look: str = "solid"                   # アイコンの塗り方
     text: str = ""
 
     def to_dict(self) -> dict:
@@ -95,7 +135,7 @@ _CHECKS: Dict[str, Tuple[type, Callable]] = {
     "fill": (str, lambda v: not v or COLOR.fullmatch(v)), "fill_clear": (int, lambda v: 0 <= v <= 100),
     "head_at": (str, HEADS.__contains__), "head_length": (float, lambda v: 0 < v <= MAX_HEAD),
     "head_width": (float, lambda v: 0 < v <= MAX_HEAD), "extend": (str, EXTENDS.__contains__),
-    "levels": (int, FIB_LEVELS.__contains__), "size": (int, lambda v: 6 <= v <= 200),
+    "look": (str, LOOKS.__contains__), "levels": (int, FIB_LEVELS.__contains__), "size": (int, lambda v: 6 <= v <= 200),
     "text": (str, lambda v: len(v) <= 1000)}
 
 
@@ -121,6 +161,7 @@ class Sketch:
     heads: List[List[Spot]] = field(default_factory=list)         # 矢印の先の三角
     labels: List[Tuple[float, float, str]] = field(default_factory=list)   # 左下の位置と文字
     texts: List[Tuple[float, float, str]] = field(default_factory=list)    # 左上の位置と文字
+    solid: List[Spot] = field(default_factory=list)               # 中をクリックしても選べる範囲
 
 
 def sketch(shape: Shape, positions: Sequence[Tuple[float, float]], to_px: Callable[[float, float], Spot],
@@ -135,6 +176,11 @@ def sketch(shape: Shape, positions: Sequence[Tuple[float, float]], to_px: Callab
         out.lines.append([(0, y0), (w, y0)])
     elif kind == VLINE:
         out.lines.append([(x0, 0), (x0, h)])
+    elif kind == ICON and shape.text in ICONS:
+        half = shape.size / 2
+        out.area = out.solid = [(x0 + x * half, y0 + y * half) for x, y in ICONS[shape.text][1]]
+        if shape.look != "solid":
+            out.lines.append(out.area + out.area[:1])
     elif kind in WRITTEN:
         tw, th = text_size(shape.text, shape.size)
         # アイコンはクリックした所を中心に置く
@@ -277,10 +323,22 @@ def distance(drawn: Sketch, x: float, y: float, size: float = 16) -> float:
     gaps = [_segment(*a, *b, x, y) for line in drawn.lines for a, b in zip(line, line[1:])]
     for tip, b, c in drawn.heads:
         gaps += [_segment(*p, *q, x, y) for p, q in ((tip, b), (tip, c), (b, c))]
+    if drawn.solid:
+        if _inside(drawn.solid, x, y):
+            return 0.0
+        gaps += [_segment(*a, *b, x, y) for a, b in zip(drawn.solid, drawn.solid[1:] + drawn.solid[:1])]
     for left, top, text in drawn.texts:
         w, h = text_size(text, size)
         gaps.append(math.hypot(max(left - x, 0, x - left - w), max(top - y, 0, y - top - h)))
     return min(gaps, default=math.inf)
+
+
+def _inside(points: List[Spot], x: float, y: float) -> bool:
+    found = False
+    for (x0, y0), (x1, y1) in zip(points, points[1:] + points[:1]):
+        if (y0 > y) != (y1 > y) and x < (x1 - x0) * (y - y0) / (y1 - y0) + x0:
+            found = not found
+    return found
 
 
 def _segment(x0, y0, x1, y1, x, y) -> float:
@@ -317,6 +375,11 @@ class ShapeBook:
 
     def set(self, symbol: str, items: List[Shape]) -> None:
         self.shapes[symbol] = list(items)
+        self.save()
+
+    def replace(self, shapes: Dict[str, List[Shape]]) -> None:
+        """全銘柄の図形を入れ替える。"""
+        self.shapes = dict(shapes)
         self.save()
 
     def merge(self, other: Dict[str, List[Shape]]) -> int:

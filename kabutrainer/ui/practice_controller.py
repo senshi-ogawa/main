@@ -435,15 +435,8 @@ class PracticeController(QtCore.QObject):
             self.end()
 
     def end_practice(self) -> None:
-        """「練習を終了する」。最初の状態に戻す。記録は取引の一覧に残る。"""
-        if self.session is None or not self._confirm(
-                "練習を終了して、保有や資金を最初の状態に戻しますか？\n"
-                "（この練習の記録は「取引の一覧」に残ります）"):
-            return
-        if self.active:
-            self.end()
-        self.next_amount = None
-        self.close_session()
+        """「練習を終了する」。保存するかを尋ねて、最初の状態に戻す。記録は取引の一覧にも残る。"""
+        self.window.documents.finish_practice()
 
     def choose_session(self) -> None:
         sessions = self.files.load_all()
@@ -466,6 +459,7 @@ class PracticeController(QtCore.QObject):
     def cycle_memo_mode(self) -> None:
         self.memo_mode = MEMO_MODES[(MEMO_MODES.index(self.memo_mode) + 1) % len(MEMO_MODES)]
         self.window.reload(keep_width=True)
+        self.window.settings.setValue("memo_mode", self.memo_mode)
         self.window.status.setText(f"理由メモの表示: {self.memo_mode}")
 
     # --- 取引ルールとコツ帳 ---
@@ -489,6 +483,7 @@ class PracticeController(QtCore.QObject):
     def cycle_rule_mode(self) -> None:
         self.rule_mode = RULE_MODES[(RULE_MODES.index(self.rule_mode) + 1) % len(RULE_MODES)]
         self.refresh()
+        self.window.settings.setValue("rule_mode", self.rule_mode)
         self.window.status.setText(f"ルール適合の表示: {self.rule_mode}")
 
     # --- 記録ファイル ---

@@ -128,6 +128,7 @@ class TestPracticeScreen(unittest.TestCase):
 
     def open(self):
         self.win = MainWindow(self.db)
+        self.win.documents.ask = lambda message, closing: ("discard", None)  # 確認の画面で止まらないようにする
         self.win.show()
         self.warnings = []
         self.win.practice.warn = self.warnings.append

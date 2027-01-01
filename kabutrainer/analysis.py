@@ -237,6 +237,11 @@ def _recent(i: int, first: int, last: int) -> int:
     return _score(0.6 + 0.4 * (i - first) / max(1, last - first))
 
 
+def _path(y: np.ndarray, start: int, last: int) -> List[Point]:
+    """y のうち start から last までの線。チャートで場所を示すのに使う。"""
+    return [(i, float(y[i])) for i in range(max(0, start), last + 1) if np.isfinite(y[i])]
+
+
 def _averages(d: ChartData, first: int, last: int) -> List[Finding]:
     out = []
     c = d.close
@@ -262,7 +267,8 @@ def _averages(d: ChartData, first: int, last: int) -> List[Finding]:
                     AVERAGE, "パーフェクトオーダー（上昇）" if side > 0 else "パーフェクトオーダー（下降）",
                     _score(0.55 + 0.15 * sum(slopes)), side,
                     "短期・中期・長期の移動平均線が順番に並び、流れがそろっている状態とされます。",
-                    f"3本のうち{sum(slopes)}本が同じ向きです。5日線が25日線に近づいてこないかを確認。"))
+                    f"3本のうち{sum(slopes)}本が同じ向きです。5日線が25日線に近づいてこないかを確認。",
+                    [], [_path(m, last - 20, last) for m in (m5, m25, m75)]))
     if np.isfinite(v25) and v25:
         gap = c[last] / v25 - 1
         past = (c[:last + 1] / m25[:last + 1] - 1)[-250:]
@@ -273,7 +279,8 @@ def _averages(d: ChartData, first: int, last: int) -> List[Finding]:
                 out.append(Finding(
                     AVERAGE, "移動平均線からの離れすぎ（乖離率）", _score(rank), DOWN if gap > 0 else UP,
                     f"25日線から{gap:+.1%}離れ、この1年でも大きい方です。線に近づく動きが出やすいとされます。",
-                    "強い流れの中では、離れたまま進むこともあります。"))
+                    "強い流れの中では、離れたまま進むこともあります。",
+                    [(last, float(c[last])), (last, float(v25))], [_path(m25, last - 20, last)]))
     t, k, span_a, span_b, _ = ind.ichimoku(d.high, d.low, c, 9, 26, 52)
     if last >= 25 and np.isfinite(span_b[last]) and np.isfinite(span_a[last]):
         cloud = sorted((span_a[last], span_b[last]))
@@ -286,7 +293,8 @@ def _averages(d: ChartData, first: int, last: int) -> List[Finding]:
                     AVERAGE, f"一目均衡表の三役{'好転' if side > 0 else '逆転'}",
                     100 if all(hits) else 67, side,
                     f"転換線と基準線、雲、遅行スパンの3条件のうち{sum(hits)}つがそろっています。",
-                    "3つそろうと、流れがはっきりしたサインとされます。"))
+                    "3つそろうと、流れがはっきりしたサインとされます。",
+                    [], [_path(t, last - 25, last), _path(k, last - 25, last)]))
     return out
 
 
@@ -298,11 +306,14 @@ def _oscillators(d: ChartData, first: int, last: int, piv, recent: int) -> List[
         v = float(r[last])
         if v >= 65 or v <= 35:
             high = v >= 65
+            start = last  # 行きすぎが続いている間の足を示す
+            while start > first and (r[start - 1] >= 65 if high else r[start - 1] <= 35):
+                start -= 1
             out.append(Finding(
                 OSCILLATOR, "RSIの買われすぎ" if high else "RSIの売られすぎ",
                 _score(0.6 + ((v - 65) if high else (35 - v)) / 25), DOWN if high else UP,
                 f"RSI(14)は{v:.0f}。70以上は買われすぎ、30以下は売られすぎの目安とされます。",
-                "強い流れの中では、この状態が長く続くことがあります。"))
+                "強い流れの中では、この状態が長く続くことがあります。", _path(c, start, last)))
     for kind in (1, -1):  # 価格と RSI の逆行 (ダイバージェンス)
         same = [(i + first, p) for i, p, k in piv if k == kind]
         if len(same) < 2:
@@ -342,7 +353,8 @@ def _oscillators(d: ChartData, first: int, last: int, piv, recent: int) -> List[
                 out.append(Finding(
                     OSCILLATOR, "ボリンジャーバンドのスクイーズ", _score(tight), FLAT,
                     "バンドの幅が約半年の中でも狭くなっています。次に大きく動く前の静けさとされます。",
-                    "どちらに抜けるかは、この形だけでは分かりません。"))
+                    "どちらに抜けるかは、この形だけでは分かりません。",
+                    [], [_path(upper, last - 20, last), _path(lower, last - 20, last)]))
         zs = [(c[i] - middle[i]) / ((upper[i] - middle[i]) / 2)
                   for i in range(max(first, last - 4), last + 1) if upper[i] > middle[i]]
         for side in (1, -1):
@@ -351,13 +363,14 @@ def _oscillators(d: ChartData, first: int, last: int, piv, recent: int) -> List[
                 out.append(Finding(
                     OSCILLATOR, f"バンドウォーク（{'上昇' if side > 0 else '下降'}）", 75 + 5 * walk, side,
                     f"直近5日のうち{walk}日、1σの外側に沿って動いています。強い流れとされます。",
-                    "1σの内側に戻ると、いったん一服とみられます。"))
+                    "1σの内側に戻ると、いったん一服とみられます。", _path(c, last - 4, last)))
             elif side * z >= 1.8:
                 out.append(Finding(
                     OSCILLATOR, f"ボリンジャーバンドの{'上' if side > 0 else '下'}限に接近",
                     _score(0.7 + (abs(z) - 1.8)), -side,
                     f"終値は中心から{z:+.1f}σ。行きすぎとみて逆に動くという見方があります。",
-                    "強い流れの始まりのこともあるので、バンドが広がっているかを確認。"))
+                    "強い流れの始まりのこともあるので、バンドが広がっているかを確認。",
+                    [(last, float(c[last]))], [_path(upper if side > 0 else lower, last - 20, last)]))
     return out
 
 

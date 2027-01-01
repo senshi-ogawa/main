@@ -11,6 +11,7 @@ from .floating_box import FloatingBox
 from .shape_layer import PEN_STYLES, paint_shape
 
 ICON_SIZE = QtCore.QSize(34, 24)
+ICON_COLUMNS = 10
 COLUMNS = 6
 DEFAULTS = dr.Shape(dr.LINE, [])
 
@@ -31,13 +32,26 @@ def tool_icon(tool: str) -> QtGui.QIcon:
                   dr.CHANNEL: [(5, 15), (29, 5), (5, 22)], dr.FIB: [(5, 21), (29, 3)],
                   dr.FIB_TIME: [(4, 3), (8, 3)], dr.FIB_ARC: [(6, 22), (17, 2)], dr.FIB_FAN: [(4, 21), (29, 3)],
                   dr.GANN: [(4, 21), (17, 8)]}.get(tool, [(6, 20), (28, 4)])
-        shape = dr.Shape(tool, [], "#222222", 1.6, head_length=9, head_width=8, size=18,
+        shape = dr.Shape(tool, [], "#222222", 1.6, head_length=9, head_width=8, size=20,
                          text="A" if tool == dr.TEXT else "⚑", levels=3)
         if tool == dr.MEASURE:
             shape.kind, shape.head_at, shape.head_length, shape.head_width = dr.ARROW, "both", 6, 6
         drawn = dr.sketch(shape, points, lambda x, y: (x, y), (w, h))
         drawn.labels = []
         paint_shape(p, shape, drawn)
+    p.end()
+    return QtGui.QIcon(pix)
+
+
+def shape_icon(name: str) -> QtGui.QIcon:
+    """アイコンの種類を選ぶボタンの絵。"""
+    pix = QtGui.QPixmap(40, 40)
+    pix.setDevicePixelRatio(2)
+    pix.fill(QtCore.Qt.GlobalColor.transparent)
+    p = QtGui.QPainter(pix)
+    p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+    shape = dr.Shape(dr.ICON, [], "#222222", size=16, text=name)
+    paint_shape(p, shape, dr.sketch(shape, [(10, 10)], lambda x, y: (x, y), (20, 20)))
     p.end()
     return QtGui.QIcon(pix)
 
@@ -56,6 +70,7 @@ def dash_icon(dash: str) -> QtGui.QIcon:
 class DrawBox(FloatingBox):
     tool_chosen = QtCore.Signal(str)
     style_changed = QtCore.Signal(str, object, bool)   # 項目, 値, 決まったか (つまみの途中は False)
+    icon_chosen = QtCore.Signal(str)
     resized = QtCore.Signal()
 
     def __init__(self, parent: QtWidgets.QWidget) -> None:
@@ -107,10 +122,30 @@ class DrawBox(FloatingBox):
         self._row(rows, "extend", "延長", self.extend)
         self.levels = self._choice("levels", {n: f"{n}本" for n in dr.FIB_LEVELS})
         self._row(rows, "levels", "線の数", self.levels)
-        self.icon = QtWidgets.QComboBox()
-        self.icon.addItems(list(dr.ICONS))
-        self._row(rows, "icon", "アイコン", self.icon)
-        self.size_spin = self._number("size", 8, 100, 2)
+        self.icons = {}
+        palette = QtWidgets.QWidget()
+        cells = QtWidgets.QGridLayout(palette)
+        cells.setContentsMargins(0, 0, 0, 0)
+        cells.setSpacing(3)
+        for n, (name, (text, _)) in enumerate(dr.ICONS.items()):
+            button = QtWidgets.QToolButton()
+            button.setIcon(shape_icon(name))
+            button.setIconSize(QtCore.QSize(20, 20))
+            button.setFixedSize(34, 30)
+            button.setToolTip(text)
+            button.setCheckable(True)
+            button.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+            button.setStyleSheet(
+                "QToolButton { background:white; border:1px solid #aaa; border-radius:5px; }"
+                "QToolButton:hover { background:#dbeafe; border-color:#1f6fc4; }"
+                "QToolButton:checked { background:#bcd7fb; border:2px solid #1f6fc4; }")
+            button.clicked.connect(lambda _=False, i=name: self.icon_chosen.emit(i))
+            cells.addWidget(button, n // ICON_COLUMNS, n % ICON_COLUMNS)
+            self.icons[name] = button
+        self._row(rows, "icon", "種類", palette)
+        self.look = self._choice("look", dr.LOOKS)
+        self._row(rows, "look", "塗り方", self.look)
+        self.size_spin = self._number("size", 8, 200, 4)
         self.edit_text = self._button("文字を変える")
         self._row(rows, "size", "大きさ", self.size_spin, self.edit_text)
         self.price = QtWidgets.QDoubleSpinBox()
@@ -212,8 +247,8 @@ class DrawBox(FloatingBox):
         for key, button in self.tools.items():
             button.setChecked(key == tool)
 
-    def show_style(self, kind: str, style: dict, points: list) -> None:
-        """kind は選んだ道具か図形の種類。points は選んでいる図形の点で、道具なら空。"""
+    def show_style(self, kind: str, style: dict, points: list, icon: str = "") -> None:
+        """icon は選んでいるアイコンの種類。kind は選んだ道具か図形の種類。points は選んでいる図形の点で、道具なら空。"""
         self._loading = True
         try:
             def get(name):
@@ -229,7 +264,7 @@ class DrawBox(FloatingBox):
                                ("head_width", self.head_width), ("size", self.size_spin)):
                 spin.setValue(get(name))
             for name, box in (("dash", self.dash), ("head_at", self.head_at),
-                              ("extend", self.extend), ("levels", self.levels)):
+                              ("extend", self.extend), ("levels", self.levels), ("look", self.look)):
                 box.setCurrentIndex(box.findData(get(name)))
             if not self.clear_slider.isSliderDown():
                 self.clear_slider.setValue(get("clear"))
@@ -239,13 +274,17 @@ class DrawBox(FloatingBox):
                 self.price.setValue(points[0][1])
         finally:
             self._loading = False
+        for name, button in self.icons.items():
+            button.setChecked(name == icon)
         written = kind in dr.WRITTEN
-        for name, wanted in (("line", True), ("clear", True), ("head", kind == dr.ARROW), ("fill", kind in dr.FILLED),
+        look = get("look") if kind == dr.ICON else ""
+        for name, wanted in (("line", True), ("clear", True), ("head", kind == dr.ARROW), ("fill", kind in dr.FILLED or look == "both"),
                              ("extend", kind in dr.EXTENDED), ("levels", kind == dr.FIB), ("size", written),
-                             ("icon", kind == dr.ICON), ("price", kind == dr.HLINE and bool(points))):
+                             ("icon", kind == dr.ICON), ("look", kind == dr.ICON), ("price", kind == dr.HLINE and bool(points))):
             self.rows[name].setVisible(wanted)
-        self.width_spin.setEnabled(not written)
-        self.dash.setEnabled(not written)
+        outlined = not written or look in ("outline", "both")
+        self.width_spin.setEnabled(outlined)
+        self.dash.setEnabled(outlined)
         self.edit_text.setVisible(kind == dr.TEXT and bool(points))
         self.layout().invalidate()
         self.layout().activate()
