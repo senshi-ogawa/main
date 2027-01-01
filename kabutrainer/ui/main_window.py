@@ -402,8 +402,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def resizeEvent(self, ev) -> None:
         super().resizeEvent(ev)
         if hasattr(self, "action_box"):
-            QtCore.QTimer.singleShot(0, self.action_box,
-                                     lambda: self.action_box.place(self.action_pos.x(), self.action_pos.y()))
+            QtCore.QTimer.singleShot(0, self.action_box, self.action_box.fit)
             QtCore.QTimer.singleShot(0, self.draw_box,
                                      lambda: self.draw_box.place(self.draw_pos.x(), self.draw_pos.y()))
 
@@ -441,8 +440,7 @@ class MainWindow(QtWidgets.QMainWindow):
         box = self.action_box
         box.open("")
         box.setVisible(self.practice.active and self.action_box_wanted)
-        box.adjustSize()
-        box.place(self.action_pos.x(), self.action_pos.y())
+        box.fit()
         box.raise_()
 
     def toggle_action_box(self) -> None:

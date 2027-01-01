@@ -148,6 +148,56 @@ class TestOperations(TestPracticeScreen):
         practice.next_day()
         self.assertIn("保有なし", box.gain.text())
 
+    def test_box_always_shows_every_holding_at_the_bottom(self):
+        self.start()
+        practice, box = self.win.practice, self.win.action_box
+        self.win.resize(1300, 900)
+        self.app.processEvents()
+
+        def check(count):
+            self.app.processEvents()
+            self.assertEqual(len(box.held.lots), count)
+            self.assertTrue(box.held.isVisible())
+            self.assertGreater(box.held.geometry().top(), box.finish.geometry().bottom())    # いちばん下
+            self.assertLessEqual(box.geometry().bottom(), self.win.chart.height())
+
+        check(0)
+        self.assertIn("なし", box.held.label.text())
+        for side, mode in ((1, "open"), (-1, "open")):
+            practice.set_order(side, 100, mode)
+            practice.next_day()
+        check(2)
+        text = box.held.label.text()
+        for part in ("買い 100株", "売り 100株", "で売り建て", "font-size:22px"):
+            self.assertIn(part, text)
+        a = practice.session.account(practice.costs)
+        price, rate = practice.latest_price()
+        self.assertAlmostEqual(sum(lot[4] for lot in box.held.lots), a.unrealized(price, rate))
+        box.buttons["sell"].click()                                  # 続きの欄を開いている間も出ている
+        check(2)
+        box.choices["held"].click()
+        check(2)
+        box.open("")
+        for _ in range(8):
+            practice.set_order(1, 100, "open")
+            practice.next_day()
+        check(10)                                                    # 多いときは字を小さくし、全部を残す
+        self.assertNotIn("font-size:22px", box.held.label.text())
+        self.assertEqual(box.held.label.text().count("買い 100株"), 9)
+        self.assertIn("10件", box.held.label.text())
+        self.assertNotIn("上下に動かせます", box.held.label.text())    # この高さなら全部見えている
+        self.assertEqual(box.held.verticalScrollBar().maximum(), 0)
+        self.win.resize(1300, 620)
+        check(10)
+        self.assertIn("上下に動かせます", box.held.label.text())       # 隠れるときは、そう書く
+        self.assertGreater(box.held.verticalScrollBar().maximum(), 0)
+        self.win.resize(1300, 900)
+        practice.close_all(1)
+        practice.next_day()
+        check(1)
+        practice.previous_day()
+        check(10)
+
     def test_action_box_buys_and_sells_a_held_lot(self):
         self.start()
         practice, box = self.win.practice, self.win.action_box
