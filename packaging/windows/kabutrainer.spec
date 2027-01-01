@@ -16,7 +16,7 @@ for name in ("yfinance", "curl_cffi", "certifi", "tzdata"):
 a = Analysis([str(here / "app.py")], pathex=[str(root), str(here)], datas=datas, binaries=binaries,
              hiddenimports=hidden, excludes=["tkinter", "matplotlib", "IPython", "pytest"])
 pyz = PYZ(a.pure)
-options = [("X utf8_mode=1", None, "OPTION")]  # 裏の処理の文字を、画面側と同じ UTF-8 にする
+options = [("X utf8_mode=1", None, "OPTION")]  # 文字の扱いを Mac とそろえる
 icon = str(here / "app.ico")
 window = EXE(pyz, a.scripts, options, exclude_binaries=True, name="KabuTrainer", console=False, icon=icon, upx=False)
 worker = EXE(pyz, a.scripts, options, exclude_binaries=True, name="KabuTrainerWorker", console=True, icon=icon, upx=False)
