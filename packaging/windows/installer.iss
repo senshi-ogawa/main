@@ -52,6 +52,13 @@ Name: "{userdesktop}\{#AppTitle}"; Filename: "{app}\KabuTrainer.exe"
 Filename: "{app}\KabuTrainer.exe"; Flags: nowait skipifsilent
 
 [Code]
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  { 尋ねることがなくても「準備完了」の画面だけは出るので、代わりに「インストール」を押す }
+  if (CurPageID = wpReady) and not WizardSilent then
+    WizardForm.NextButton.OnClick(WizardForm.NextButton);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Data: String;
