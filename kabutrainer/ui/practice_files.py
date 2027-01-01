@@ -16,7 +16,7 @@ from ..drawings import ShapeBook
 
 SAVE, DISCARD, CANCEL = "save", "discard", "cancel"
 # 変えても「保存していない変更」とみなさない、画面の置き方だけの項目
-LAYOUT_KEYS = ("layout", "layout_version", "geometry", "action_pos", "draw_pos", "stored_only")
+LAYOUT_KEYS = ("layout", "layout_version", "geometry", "action_pos", "draw_pos", "level_pos", "stored_only")
 RECENT = 20
 
 

@@ -19,7 +19,7 @@ from ..data.fetch import JST
 from ..data.store import PriceStore, Symbol
 from ..pattern_stats import PatternStats
 from ..practice_file import Favorites
-from .chart import ChartView
+from .chart import LEVEL_POS, ChartView
 from .draw_box import DrawBox
 from .fetch_dialog import FetchDialog, duration
 from .flow import BarDock, FlowBox
@@ -237,6 +237,8 @@ class MainWindow(QtWidgets.QMainWindow):
         box = self.draw_box = DrawBox(chart)
         box.hide()
         self.draw_pos = self.settings.value("draw_box", QtCore.QPoint(360, 70))
+        self.chart.level_pos = float(self.settings.value("level_pos", LEVEL_POS))
+        self.chart.level_moved.connect(self._keep_level_pos)
         self._tab_before_drawing = 3
         box.tool_chosen.connect(chart.set_tool)
         box.style_changed.connect(self.set_shape_style)
@@ -267,6 +269,10 @@ class MainWindow(QtWidgets.QMainWindow):
                             context=QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
         QtGui.QShortcut(QtGui.QKeySequence(QtGui.QKeySequence.StandardKey.Undo), chart, self.undo_shapes,
                         context=QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
+
+    def _keep_level_pos(self, position: float) -> None:
+        self.chart.set_level_pos(position)
+        self.settings.setValue("level_pos", self.chart.level_pos)
 
     def _keep_draw_pos(self) -> None:
         self.draw_pos = self.draw_box.pos()
@@ -564,6 +570,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 "memo_mode": practice.memo_mode, "rule_mode": practice.rule_mode,
                 "stored_only": self.stored_only.isChecked(),
                 "action_pos": self.action_pos.toTuple(), "draw_pos": self.draw_pos.toTuple(),
+                "level_pos": chart.level_pos,
                 "geometry": encoded(self.saveGeometry()),
                 "layout_version": LAYOUT_VERSION, "layout": encoded(self.saveState(LAYOUT_VERSION))}
 
@@ -575,6 +582,7 @@ class MainWindow(QtWidgets.QMainWindow):
         dr.clean_style(data.get("shape_style", {}))
         for name in ("action_pos", "draw_pos"):
             QtCore.QPoint(*data.get(name, (0, 0)))
+        float(data.get("level_pos", 0))
         for name in ("geometry", "layout"):
             data.get(name, "").encode("ascii")
 
@@ -600,6 +608,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if "draw_pos" in data:
             self.draw_pos = QtCore.QPoint(*data["draw_pos"])
             self.settings.setValue("draw_box", self.draw_pos)
+        if "level_pos" in data:
+            self._keep_level_pos(float(data["level_pos"]))
         if data.get("geometry"):
             self.restoreGeometry(QtCore.QByteArray.fromBase64(data["geometry"].encode("ascii")))
         if data.get("layout_version") == LAYOUT_VERSION:
@@ -618,6 +628,7 @@ class MainWindow(QtWidgets.QMainWindow):
             dock.setFloating(False)
             dock.show()
         self._default_sizes()
+        self._keep_level_pos(LEVEL_POS)
 
     def _show_help(self, title: str, body: str) -> None:
         QtWidgets.QMessageBox.information(self, title, body)
