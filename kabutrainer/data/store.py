@@ -27,7 +27,8 @@ CREATE TABLE IF NOT EXISTS symbols (
     kind    TEXT NOT NULL,          -- stock / fx
     unit    INTEGER NOT NULL,       -- 売買単位 (株は単元株数、為替は通貨数)
     sector  TEXT NOT NULL DEFAULT '',
-    active  INTEGER NOT NULL DEFAULT 1  -- 最新の一覧に載っているか
+    active  INTEGER NOT NULL DEFAULT 1, -- 最新の一覧に載っているか
+    size    TEXT NOT NULL DEFAULT ''    -- TOPIX の規模区分 (TOPIX Core30 など)
 );
 CREATE TABLE IF NOT EXISTS bars (
     sid    INTEGER NOT NULL,
@@ -57,6 +58,7 @@ class Symbol:
     kind: str
     unit: int
     sector: str = ""
+    size: str = ""
 
 
 @dataclass(frozen=True)
@@ -84,6 +86,8 @@ class PriceStore:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA synchronous=NORMAL")
         self.conn.executescript(_SCHEMA)
+        if "size" not in [row[1] for row in self.conn.execute("PRAGMA table_info(symbols)")]:
+            self.conn.execute("ALTER TABLE symbols ADD COLUMN size TEXT NOT NULL DEFAULT ''")  # 前の版のデータ
         self.conn.execute(
             "INSERT OR IGNORE INTO meta(key, value) VALUES('schema_version', ?)",
             (str(SCHEMA_VERSION),),
@@ -111,20 +115,21 @@ class PriceStore:
         cur.execute("UPDATE symbols SET active=0 WHERE kind=?", (kind,))
         cur.executemany(
             """
-            INSERT INTO symbols(symbol, code, name, market, kind, unit, sector, active)
-            VALUES(?, ?, ?, ?, ?, ?, ?, 1)
+            INSERT INTO symbols(symbol, code, name, market, kind, unit, sector, size, active)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, 1)
             ON CONFLICT(symbol) DO UPDATE SET
                 code=excluded.code, name=excluded.name, market=excluded.market,
-                kind=excluded.kind, unit=excluded.unit, sector=excluded.sector, active=1
+                kind=excluded.kind, unit=excluded.unit, sector=excluded.sector,
+                size=excluded.size, active=1
             """,
-            [(s.symbol, s.code, s.name, s.market, s.kind, s.unit, s.sector) for s in symbols],
+            [(s.symbol, s.code, s.name, s.market, s.kind, s.unit, s.sector, s.size) for s in symbols],
         )
         self.conn.commit()
         now = {s.symbol for s in symbols}
         return len(now - before), len(before - now)
 
     def symbols(self, active_only: bool = True) -> list[Symbol]:
-        sql = "SELECT symbol, code, name, market, kind, unit, sector FROM symbols"
+        sql = "SELECT symbol, code, name, market, kind, unit, sector, size FROM symbols"
         if active_only:
             sql += " WHERE active=1"
         sql += " ORDER BY kind DESC, code"
@@ -153,6 +158,11 @@ class PriceStore:
             if rows:
                 out[symbol] = (rows[0][0], rows[1][0] if len(rows) > 1 else None)
         return out
+
+    def stored(self) -> set[str]:
+        """日足が1本でもある銘柄。"""
+        return {row[0] for row in self.conn.execute(
+            "SELECT symbol FROM symbols WHERE EXISTS(SELECT 1 FROM bars WHERE sid=symbols.id)")}
 
     def latest_date(self) -> Optional[dt.date]:
         """全銘柄の中で一番新しい日付。銘柄ごとに索引を引くので日足が多くても速い。"""

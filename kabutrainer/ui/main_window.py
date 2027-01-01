@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import sys
+import time
 from pathlib import Path
 from typing import List, Optional
 
@@ -18,6 +19,7 @@ from ..data.fetch import JST
 from ..data.store import PriceStore, Symbol
 from ..pattern_stats import PatternStats
 from .chart import ChartView
+from .fetch_dialog import FetchDialog, duration
 from .flow import BarDock, FlowBox
 from .help_text import HELP
 from .action_box import ActionBox
@@ -72,6 +74,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self._build_practice_dock()
         self.status = QtWidgets.QLabel()
         self.statusBar().addWidget(self.status, 1)
+        self.progress = QtWidgets.QProgressBar()
+        self.progress.setFixedWidth(180)
+        self.progress.setMaximum(100)
+        self.progress_text = QtWidgets.QLabel()
+        for widget in (self.progress, self.progress_text):
+            self.statusBar().addPermanentWidget(widget)
+            widget.hide()
+        self.lister: Optional[QtCore.QProcess] = None  # 銘柄一覧だけの取得
+        self.fetch_dialog: Optional[FetchDialog] = None
 
         self._default_sizes()
         self._default_layout = self.saveState(LAYOUT_VERSION)
@@ -406,7 +417,11 @@ class MainWindow(QtWidgets.QMainWindow):
         box = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(box)
         layout.setContentsMargins(4, 4, 4, 4)
+        self.stored_only = QtWidgets.QCheckBox("株価を取得済みの銘柄だけ表示")
+        self.stored_only.setChecked(self.settings.value("stored_only", "false") == "true")
+        self.stored_only.toggled.connect(self._toggle_stored_only)
         layout.addWidget(self.search)
+        layout.addWidget(self.stored_only)
         layout.addWidget(self.list, 1)
         self.dock = QtWidgets.QDockWidget("銘柄一覧", self)
         self.dock.setObjectName("symbols")  # 配置の保存に使う
@@ -498,12 +513,20 @@ class MainWindow(QtWidgets.QMainWindow):
         self.practice.refresh()
         self.update_action_box()
         if not self.symbols:
-            self.title.setText("まだ株価データがありません。「ファイル」タブの「株価データの更新」を押してください。")
+            self.title.setText("まだ株価データがありません。「ファイル」タブの「株価データの更新」から取得できます。")
 
     def _filter(self, text: str) -> None:
-        self.model.set_items(search_symbols(self.symbols, text))
+        symbols = self.symbols
+        if self.stored_only.isChecked():
+            stored = self.store.stored()
+            symbols = [s for s in symbols if s.symbol in stored]
+        self.model.set_items(search_symbols(symbols, text))
         if self.current in self.model.items:  # 絞り込んでも表示中の銘柄の選択を保つ
             self._select_row(self.model.items.index(self.current))
+
+    def _toggle_stored_only(self, on: bool) -> None:
+        self.settings.setValue("stored_only", "true" if on else "false")
+        self._filter(self.search.text())
 
     def _select_row(self, row: int) -> None:
         if row < self.model.rowCount():
@@ -591,16 +614,64 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _toggle_update(self) -> None:
         if self.process is None:
-            self.start_update(["-m", "kabutrainer", "--db", str(self.db), "update"])
+            self.ask_fetch()
         else:
             self.stop_update()
+
+    def ask_fetch(self) -> None:
+        """取得する銘柄を選んでもらい、取得を始める。"""
+        try:
+            choice = json.loads(self.settings.value("fetch_choice") or "{}")
+        except (TypeError, ValueError):
+            choice = {}
+        dialog = self.fetch_dialog = FetchDialog(
+            self.store.symbols(), self.store.stored(), choice if isinstance(choice, dict) else {}, self)
+        if not dialog.ready:
+            self._load_list()
+        accepted = dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted
+        self.fetch_dialog = None
+        self._stop_list()
+        if accepted:
+            self.settings.setValue("fetch_choice", json.dumps(dialog.choice(), ensure_ascii=False))
+            self.start_update(["-m", "kabutrainer", "--db", str(self.db), "update", "--machine",
+                               *dialog.arguments()])
+        dialog.deleteLater()
+
+    def _load_list(self) -> None:
+        """業種や銘柄で選べるように、銘柄一覧だけを先に取る。"""
+        p = self.lister = self._new_process()
+        p.finished.connect(lambda *_: self._list_loaded())
+        p.errorOccurred.connect(lambda e: self._list_loaded()
+                                if e == QtCore.QProcess.ProcessError.FailedToStart else None)
+        p.start(sys.executable, ["-m", "kabutrainer", "--db", str(self.db), "update", "--list-only"])
+
+    def _list_loaded(self) -> None:
+        if self.lister is None:
+            return
+        self.lister.deleteLater()
+        self.lister = None
+        if self.fetch_dialog is not None:
+            self.fetch_dialog.set_symbols(self.store.symbols(), loading=False)
+
+    def _stop_list(self) -> None:
+        if self.lister is not None:
+            p, self.lister = self.lister, None
+            p.blockSignals(True)
+            p.kill()
+            p.waitForFinished(3000)
+            p.deleteLater()
+
+    def welcome(self) -> None:
+        """株価データが1つもなければ、取得の案内を出す。"""
+        if self.process is None and not self.store.stored():
+            self.ask_fetch()
 
     def start_stats(self) -> None:
         """「分析」に出す手法の成績を、今の株価データで集計し直す。"""
         if self.process is not None:
             self.status.setText("データの更新が終わってから、もう一度押してください。")
             return
-        self.start_update(["-m", "kabutrainer", "--db", str(self.db), "stats"],
+        self.start_update(["-m", "kabutrainer", "--db", str(self.db), "stats", "--machine"],
                           "手法の成績を集計しています…")
 
     def start_update(self, args: List[str], message: str = "データを更新しています…") -> None:
@@ -611,6 +682,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.process = p
         self._stopping = False
         self._last_line = ""
+        self._started = time.monotonic()
+        self._first_fetch = not self.store.stored()
+        self._show_progress(0, 0)
         self.update_button.setText("更新を止める")
         self.status.setText(message)
         p.start(sys.executable, args)
@@ -624,9 +698,43 @@ class MainWindow(QtWidgets.QMainWindow):
     def _read_progress(self) -> None:
         while self.process is not None and self.process.canReadLine():
             line = bytes(self.process.readLine().data()).decode("utf-8", "replace").strip()
-            if line:
+            if line.startswith("PROGRESS "):
+                done, total = map(int, line.split()[1:])
+                self._show_progress(done, total)
+            elif line:
                 self._last_line = line
                 self.status.setText(f"更新中: {line}")
+
+    def _show_progress(self, done: int, total: int) -> None:
+        self.progress.show()
+        self.progress_text.show()
+        if not total:  # 一覧の取得など、まだ数が分からない間
+            self.progress.setValue(0)
+            self.progress_text.setText("準備中")
+            return
+        percent = done * 100 // total
+        self.progress.setValue(percent)
+        text = f"{percent}%（{done:,}/{total:,}銘柄）"
+        if done < total and done >= 3:
+            spent = time.monotonic() - self._started
+            text += f"　残り{duration(spent / done * (total - done))}"
+        self.progress_text.setText(text)
+        if done % 20 == 0 or done == total or (self._first_fetch and not self.chart.data):
+            self._show_arrived()
+
+    def _show_arrived(self) -> None:
+        """取得できた銘柄から、待たずに使えるようにする。"""
+        if not self.symbols:
+            self.symbols = self.store.symbols()
+        self.model.quotes = self.store.latest_quotes(self.practice.cutoff())
+        self._filter(self.search.text())
+        self.list.viewport().update()
+        if self._first_fetch and not self.chart.data and self.model.quotes:
+            if self.current is None or self.current.symbol not in self.model.quotes:
+                # まだ何も見ていなければ、最初に届いた銘柄を開く
+                self.current = next(s for s in self.symbols if s.symbol in self.model.quotes)
+            self._show(self.current)
+            self._filter(self.search.text())
 
     def _update_error(self, error: QtCore.QProcess.ProcessError) -> None:
         if error == QtCore.QProcess.ProcessError.FailedToStart:  # このときは finished が来ない
@@ -645,6 +753,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.process is not None:
             self.process.deleteLater()
             self.process = None
+        self.progress.hide()
+        self.progress_text.hide()
         self.update_button.setText("株価データの更新")
         self.stats = PatternStats.load(self.db.parent)
         self.reload()
@@ -652,7 +762,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.status.setText(message + (f"（最新 {latest:%Y/%m/%d}）" if latest else ""))
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:
-        for name in ("process", "refresher"):
+        for name in ("process", "refresher", "lister"):
             p = getattr(self, name)
             if p is not None:
                 setattr(self, name, None)
@@ -671,4 +781,5 @@ def run(db: Path) -> int:
     app.setApplicationName("株取引練習アプリ")
     window = MainWindow(db, auto_refresh=True)
     window.show()
+    QtCore.QTimer.singleShot(300, window.welcome)
     return app.exec()
