@@ -1,0 +1,54 @@
+"""練習パネル（右下）。数量、買い・売り・何もしない、理由メモ、保有と損益、売買の履歴。"""
+from __future__ import annotations
+
+from PySide6 import QtCore, QtWidgets
+
+
+def _button(text: str) -> QtWidgets.QPushButton:
+    b = QtWidgets.QPushButton(text)
+    b.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+    b.setAutoDefault(False)
+    return b
+
+
+class PracticePanel(QtWidgets.QWidget):
+    def __init__(self) -> None:
+        super().__init__()
+        self.summary = QtWidgets.QLabel()
+        self.summary.setWordWrap(True)
+        self.buy = _button("買い (b)")
+        self.sell = _button("売り (s)")
+        self.nothing = _button("何もしない (Esc)")
+        self.quantity = QtWidgets.QSpinBox()
+        self.quantity.setRange(0, 100_000_000)
+        self.quantity.setGroupSeparatorShown(True)
+        self.order_label = QtWidgets.QLabel()
+        self.memo = QtWidgets.QLineEdit()
+        self.memo.setPlaceholderText("理由メモ (m)。空欄でも進めます")
+        self.next = _button("次の日へ (→)")
+        self.end = _button("取引を終了")
+        self.history = QtWidgets.QTreeWidget()
+        self.history.setHeaderLabels(["判断日", "判断", "数量", "約定価格", "理由・結果"])
+        self.history.setRootIsDecorated(False)
+        self.history.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        for col, width in enumerate((84, 74, 52, 70)):
+            self.history.setColumnWidth(col, width)
+
+        choose = QtWidgets.QHBoxLayout()
+        for b in (self.buy, self.sell, self.nothing):
+            choose.addWidget(b)
+        amount = QtWidgets.QHBoxLayout()
+        amount.addWidget(QtWidgets.QLabel("数量"))
+        amount.addWidget(self.quantity)
+        amount.addWidget(self.order_label, 1)
+        bottom = QtWidgets.QHBoxLayout()
+        bottom.addWidget(self.next, 2)
+        bottom.addWidget(self.end, 1)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.addWidget(self.summary)
+        layout.addLayout(choose)
+        layout.addLayout(amount)
+        layout.addWidget(self.memo)
+        layout.addLayout(bottom)
+        layout.addWidget(self.history, 1)

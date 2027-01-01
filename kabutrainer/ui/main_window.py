@@ -17,6 +17,7 @@ from ..data.store import PriceStore, Symbol
 from .chart import ChartView
 from .help_text import HELP
 from .indicator_dialog import IndicatorDialog
+from .practice_controller import PracticeController
 from .ribbon import Ribbon
 from .symbol_list import SymbolModel
 
@@ -52,9 +53,11 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.chart = ChartView()
         self.chart.indicators = self._load_indicators()
+        self.practice = PracticeController(self)
         self._build_top()
         self._build_center()
         self._build_symbol_dock()
+        self._build_practice_dock()
         self.status = QtWidgets.QLabel()
         self.statusBar().addWidget(self.status, 1)
 
@@ -63,8 +66,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if saved is not None:
             self.restoreGeometry(self.settings.value("geometry"))
             self.restoreState(saved)
+        self.current = self.practice.symbol()  # 前回の練習の続き
         self.reload()
-        self.search.setFocus()
+        (self.chart if self.practice.session else self.search).setFocus()
 
     # --- 画面の組み立て ---
 
@@ -81,10 +85,18 @@ class MainWindow(QtWidgets.QMainWindow):
         self.title.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         row.addWidget(self.title)
         row.addStretch(1)
+        self.date_edit = QtWidgets.QDateEdit(QtCore.QDate.currentDate().addYears(-1))
+        self.date_edit.setCalendarPopup(True)
+        self.date_edit.setDisplayFormat("yyyy/MM/dd")
+        self.date_button = QtWidgets.QPushButton()
+        self.date_button.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        self.date_button.clicked.connect(
+            lambda: self.practice.ask_start(self.date_edit.date().toPython()))
+        row.addWidget(self.date_edit)
+        row.addWidget(self.date_button)
         self.practice_labels = []
         for name in ("練習日", "現金", "総資産"):
             label = QtWidgets.QLabel(f"{name}：―")
-            label.setToolTip("ステップ3（練習機能）で表示します")
             row.addSpacing(18)
             row.addWidget(label)
             self.practice_labels.append(label)
@@ -92,12 +104,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self.ribbon = r = Ribbon()
         page = r.add_page("ファイル")
         self.update_button = r.add_button(page, "株価データの更新", self._toggle_update)
-        for text in ("記録ファイルの保存", "読み込み", "すべて書き出し", "AI用に書き出し"):
-            r.add_button(page, text, later="ステップ3")
+        practice = self.practice
+        r.add_button(page, "記録ファイルの保存", practice.export_record)
+        r.add_button(page, "読み込み", practice.ask_import)
+        r.add_button(page, "すべて書き出し", practice.export_all)
+        r.add_button(page, "AI用に書き出し", practice.export_for_ai)
         page = r.add_page("練習")
-        for text in ("取引開始日", "次の日へ →", "買い (b)", "売り (s)", "何もしない",
-                     "理由メモ (m)", "入金", "取引を終了"):
-            r.add_button(page, text, later="ステップ3")
+        for text, action in (
+                ("取引開始日", lambda: self.date_edit.setFocus()),
+                ("次の日へ →", practice.next_day), ("買い (b)", lambda: practice.add_order(1)),
+                ("売り (s)", lambda: practice.add_order(-1)), ("何もしない", practice.clear_order),
+                ("理由メモ (m)", practice.open_memo), ("入金", practice.ask_deposit),
+                ("取引を終了", practice.ask_end), ("取引の一覧", practice.choose_session)):
+            r.add_button(page, text, action)
         page = r.add_page("描画")
         for text in ("選択", "直線", "水平線", "矩形", "色", "太さ", "削除", "全消去"):
             r.add_button(page, text, later="ステップ4")
@@ -116,15 +135,19 @@ class MainWindow(QtWidgets.QMainWindow):
         r.add_button(page, "拡大", lambda: self.chart.zoom_x(0.7))
         r.add_button(page, "縮小", lambda: self.chart.zoom_x(1 / 0.7))
         r.add_button(page, "自動調整", self.chart.fit)
+        r.add_button(page, "理由メモの表示", practice.cycle_memo_mode)
+        r.add_button(page, "練習パネルの表示切り替え",
+                     lambda: self.practice_dock.setVisible(not self.practice_dock.isVisible()))
         r.add_button(page, "銘柄一覧の表示切り替え",
                      lambda: self.dock.setVisible(not self.dock.isVisible()))
         r.add_button(page, "配置を初期状態に戻す", self.reset_layout)
         page = r.add_page("ノート")
         for text in ("取引ルール", "取引のコツ帳"):
-            r.add_button(page, text, later="ステップ3")
+            r.add_button(page, text, later="次の更新")
         page = r.add_page("設定")
-        for text in ("手数料と税金", "FXのスプレッド", "キー操作の変更"):
-            r.add_button(page, text, later="ステップ3")
+        r.add_button(page, "手数料と税金", practice.edit_costs)
+        r.add_button(page, "FXのスプレッド", practice.edit_costs)
+        r.add_button(page, "キー操作の変更", later="後の版")
         page = r.add_page("ヘルプ")
         for text, body in HELP.items():
             r.add_button(page, text, lambda t=text, b=body: self._show_help(t, b))
@@ -194,10 +217,27 @@ class MainWindow(QtWidgets.QMainWindow):
         self.addDockWidget(QtCore.Qt.DockWidgetArea.RightDockWidgetArea, self.dock)
         self.resizeDocks([self.dock], [430], QtCore.Qt.Orientation.Horizontal)
 
+    def _build_practice_dock(self) -> None:
+        self.practice_dock = QtWidgets.QDockWidget("練習", self)
+        self.practice_dock.setObjectName("practice")
+        self.practice_dock.setWidget(self.practice.panel)
+        self.addDockWidget(QtCore.Qt.DockWidgetArea.RightDockWidgetArea, self.practice_dock)
+
+    def show_practice_dock(self) -> None:
+        self.practice_dock.show()
+        self.practice_dock.raise_()
+
+    def show_account(self, date: str, cash: str, equity: str) -> None:
+        for label, name, value in zip(self.practice_labels, ("練習日", "現金", "総資産"),
+                                      (date, cash, equity)):
+            label.setText(f"{name}：{value}")
+
     def reset_layout(self) -> None:
         self.restoreState(self._default_layout)
         self.dock.setFloating(False)
         self.dock.show()
+        self.practice_dock.setFloating(False)
+        self.practice_dock.show()
         self.resizeDocks([self.dock], [430], QtCore.Qt.Orientation.Horizontal)
 
     def _show_help(self, title: str, body: str) -> None:
@@ -227,16 +267,20 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # --- 銘柄 ---
 
-    def reload(self) -> None:
+    def reload(self, keep_width: bool = False) -> None:
         """銘柄一覧と、表示中の銘柄のチャートを読み直す。"""
         self.symbols = self.store.symbols()
-        self.model.quotes = self.store.latest_quotes()
+        self.model.quotes = self.store.latest_quotes(self.practice.cutoff())
         keep = self.current.symbol if self.current else None
         self._filter(self.search.text())
         if keep is None:
             self._select_row(0)
         else:
-            self._show(next((s for s in self.symbols if s.symbol == keep), self.current))
+            self._show(next((s for s in self.symbols if s.symbol == keep), self.current), keep_width)
+            if self.current in self.model.items:
+                self._select_row(self.model.items.index(self.current))
+        self.date_button.setText("この日まで進む" if self.practice.active else "取引を始める")
+        self.practice.refresh()
         if not self.symbols:
             self.title.setText("まだ株価データがありません。「ファイル」タブの「株価データの更新」を押してください。")
 
@@ -255,17 +299,20 @@ class MainWindow(QtWidgets.QMainWindow):
         if index.isValid() and self.model.items[index.row()] != self.current:
             self._show(self.model.items[index.row()])
 
-    def _show(self, symbol: Symbol) -> None:
+    def _show(self, symbol: Symbol, keep_width: bool = False) -> None:
         self.current = symbol
-        data = ChartData.from_bars(self.store.bars(symbol.symbol))
+        cutoff = self.practice.cutoff()
+        data = ChartData.from_bars(self.store.bars(symbol.symbol, end=cutoff))
+        self.chart.set_notes(*self.practice.notes(symbol), self.practice.memo_mode)
         self.title.setText("  ".join(
             t for t in (symbol.code, symbol.name, symbol.market, symbol.sector) if t))
         if data:
-            self.chart.set_data(data, price_decimals(symbol, float(data.close[-1])))
+            self.chart.set_data(data, price_decimals(symbol, float(data.close[-1])), keep_width)
         else:
             self.chart.set_data(None)
         if self.process is None:
-            self.status.setText(f"{len(data):,}日分（最新 {data.dates[-1]:%Y/%m/%d}）" if data
+            self.status.setText(
+                f"{len(data):,}日分（{'練習日' if cutoff else '最新'} {data.dates[-1]:%Y/%m/%d}）" if data
                                 else "この銘柄の株価データはまだありません")
         self._refresh_current()
 
@@ -299,7 +346,7 @@ class MainWindow(QtWidgets.QMainWindow):
         s = self.current
         if (not self.auto_refresh or s is None or self.process is not None
                 or self.refresher is not None or s.symbol in self._refreshed
-                or not self.needs_refresh(s)):
+                or self.practice.session is not None or not self.needs_refresh(s)):
             return
         self._refreshed.add(s.symbol)
         self.refresher = p = self._new_process()
@@ -312,7 +359,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.refresher is not None:
             self.refresher.deleteLater()
             self.refresher = None
-        self.model.quotes = self.store.latest_quotes()
+        self.model.quotes = self.store.latest_quotes(self.practice.cutoff())
         self.list.viewport().update()
         if self.current and self.current.symbol == symbol:
             self._show(self.current)

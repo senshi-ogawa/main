@@ -197,6 +197,10 @@ class ChartView(QtWidgets.QWidget):
         self.panes: List[Pane] = []
         self.auto_y = True
         self._syncing = False
+        self.marks: list = []
+        self.memos: list = []
+        self.memo_mode = "全文"
+        self.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
 
         self.info = QtWidgets.QLabel()
         self.info.setTextFormat(QtCore.Qt.TextFormat.RichText)
@@ -243,7 +247,12 @@ class ChartView(QtWidgets.QWidget):
         if keep:
             self.price.setXRange(*keep, padding=0)
 
-    def set_data(self, data: Optional[ChartData], decimals: int = 1) -> None:
+    def set_data(self, data: Optional[ChartData], decimals: int = 1,
+                 keep_width: bool = False) -> None:
+        width = None
+        if keep_width and self.data:
+            x0, x1 = self.price.viewRange()[0]
+            width = x1 - x0
         self.data = data if data else None
         self.decimals = decimals
         self.auto_y = True
@@ -272,8 +281,40 @@ class ChartView(QtWidgets.QWidget):
         for pane in self.panes:
             pane.plot.setLimits(xMin=-0.5 - MIN_BARS, xMax=right,
                                 minXRange=1, maxXRange=right + 0.5 + MIN_BARS)
-        self.show_bars(INITIAL_BARS)
+        if width:
+            self.price.setXRange(right - width, right, padding=0)
+            self._sync_x()
+            self._fit_y()
+        else:
+            self.show_bars(INITIAL_BARS)
+        self._draw_notes()
         self._show_info(n - 1)
+
+    def set_notes(self, marks: list, memos: list, mode: str) -> None:
+        """売買の印 (日付, +1/-1) と理由メモ (日付, 文章)。次の set_data から表示する。"""
+        self.marks, self.memos, self.memo_mode = marks, memos, mode
+
+    def _draw_notes(self) -> None:
+        index = {d: i for i, d in enumerate(self.data.dates)}
+        plot = self.panes[0].plot
+        for date, side in self.marks:
+            if date in index:
+                i = index[date]
+                item = pg.TextItem("▲" if side > 0 else "▼", color=UP if side > 0 else DOWN,
+                                   anchor=(0.5, 0) if side > 0 else (0.5, 1))
+                item.setPos(i, float(self.data.low[i] if side > 0 else self.data.high[i]))
+                plot.addItem(item, ignoreBounds=True)
+        if self.memo_mode == "非表示":
+            return
+        for date, text in self.memos:
+            if date in index:
+                i = index[date]
+                short = text if len(text) <= 20 else text[:19] + "…"
+                item = pg.TextItem(short if self.memo_mode == "全文" else "T", color="#444444",
+                                   anchor=(0.5, 2.0))
+                item.setToolTip(text)
+                item.setPos(i, float(self.data.high[i]))
+                plot.addItem(item, ignoreBounds=True)
 
     def _draw(self, pane: Pane, indicator: ind.Indicator, values: list) -> None:
         for line, color, width, y in zip(indicator.spec.lines, indicator.colors,

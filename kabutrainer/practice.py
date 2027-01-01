@@ -1,0 +1,314 @@
+"""売買の練習。口座の計算と記録。画面 (Qt) には依存しない。
+
+1つの「取引」は1銘柄で、取引開始日から1日ずつ進める。判断した日の翌日の始値で約定する。
+記録は日ごとの判断を持つだけで、現金や保有はそこから毎回計算し直す。
+
+株は代金を現金で受け払いする（空売りなし）。為替は差金決済で、建てたときは現金が動かず、
+決済した分の損益だけが現金になる（レバレッジ1倍、売りからも始められる）。
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import uuid
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Sequence
+
+from .data.store import Bar
+
+FORMAT_VERSION = 1
+
+# (代金の上限, 手数料)。上限を超えたら最後の段の金額。2026年10月に確認した参考値
+FEE_PRESETS: Dict[str, List[List[int]]] = {
+    "無料": [],
+    "楽天証券 超割コース（現物・参考値）": [[50_000, 55], [500_000, 275], [1_000_000, 535]],
+    "楽天証券 いちにち定額（参考値）": [[1_000_000, 0], [2_000_000, 2200]]
+    + [[n * 1_000_000, 2200 + (n - 2) * 1100] for n in range(3, 31)],
+}
+TAX_RATE = 20.315
+
+
+@dataclass
+class Costs:
+    tiers: List[List[float]] = field(default_factory=list)  # 空なら手数料なし
+    tax: bool = False
+    tax_rate: float = TAX_RATE
+    # 為替のスプレッド。円の通貨ペアは「銭」、それ以外は pips
+    spreads: Dict[str, float] = field(
+        default_factory=lambda: {"USDJPY=X": 0.2, "EURJPY=X": 0.4})
+
+    def fee(self, amount: float) -> float:
+        for limit, fee in self.tiers:
+            if amount <= limit:
+                return fee
+        return self.tiers[-1][1] if self.tiers else 0
+
+    def half_spread(self, symbol: str) -> float:
+        step = 0.01 if symbol.endswith("JPY=X") else 0.0001
+        return self.spreads.get(symbol, 0.0) * step / 2
+
+
+def load_costs(path: Path) -> Costs:
+    try:
+        return Costs(**json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError):
+        return Costs()
+
+
+def save_costs(path: Path, costs: Costs) -> None:
+    path.write_text(json.dumps(asdict(costs), ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+@dataclass
+class Day:
+    """1日分の判断。date に判断し、fill_date の始値で約定する。"""
+
+    date: str
+    order: int = 0          # +買い / -売り / 0 何もしない
+    memo: str = ""
+    fill_date: str = ""
+    price: float = 0.0      # 約定価格（為替はスプレッド込み）
+    rate: float = 1.0       # 約定日の、価格の通貨から円への換算
+    fee: float = 0.0
+    rejected: str = ""      # 約定しなかった理由
+
+    @property
+    def action(self) -> str:
+        return "買い" if self.order > 0 else "売り" if self.order < 0 else "何もしない"
+
+
+@dataclass
+class Account:
+    cash: float = 0.0
+    qty: int = 0            # 為替の売り建ては負
+    avg: float = 0.0        # 取得価格（円換算前）
+    avg_rate: float = 1.0
+    realized: float = 0.0   # 手数料・税金を引く前の実現損益
+    fees: float = 0.0
+    tax: float = 0.0
+    deposited: float = 0.0
+
+    def unrealized(self, price: float, rate: float = 1.0, fx: bool = False) -> float:
+        if not self.qty:
+            return 0.0
+        if fx:
+            return self.qty * (price - self.avg) * rate
+        return self.qty * (price * rate - self.avg * self.avg_rate)
+
+    def equity(self, price: float, rate: float = 1.0, fx: bool = False) -> float:
+        if fx:
+            return self.cash + self.unrealized(price, rate, fx)
+        return self.cash + self.qty * price * rate
+
+
+@dataclass
+class Session:
+    symbol: str
+    code: str
+    name: str
+    kind: str               # stock / fx
+    unit: int
+    start: str
+    current: str
+    days: List[Day] = field(default_factory=list)
+    deposits: List[list] = field(default_factory=list)  # [日付, 金額]
+    ended: str = ""         # 取引終了日
+    final_price: float = 0.0
+    final_rate: float = 1.0
+    id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    version: int = FORMAT_VERSION
+
+    @property
+    def fx(self) -> bool:
+        return self.kind == "fx"
+
+    @property
+    def current_date(self) -> dt.date:
+        return dt.date.fromisoformat(self.current)
+
+    def deposit(self, amount: float) -> None:
+        if amount <= 0:
+            raise ValueError("入金額は1円以上にしてください。")
+        self.deposits.append([self.current, amount])
+
+    def account(self, costs: Costs) -> Account:
+        """入金と約定を日付順にたどって、今の口座を作る。"""
+        a = Account()
+        events = [(d, 0, amount) for d, amount in self.deposits]
+        events += [(d.fill_date, 1, d) for d in self.days if d.order and not d.rejected]
+        for _, kind, item in sorted(events, key=lambda e: e[:2]):
+            if kind == 0:
+                a.cash += item
+                a.deposited += item
+            else:
+                _apply(a, item, self.fx, costs)
+        return a
+
+    def check_order(self, order: int) -> None:
+        """注文を入れる時点で分かる誤り。"""
+        if order % self.unit:
+            raise ValueError(f"数量は{self.unit:,}の倍数にしてください。")
+
+    def advance(self, bars: Sequence[Bar], order: int, memo: str, costs: Costs,
+                rate: Callable[[dt.date, bool], float] = lambda d, opening: 1.0) -> Day:
+        """翌日へ進む。bars は銘柄の全部の日足。翌日がなければ ValueError。"""
+        if self.ended:
+            raise ValueError("この取引は終了しています。")
+        self.check_order(order)
+        today = self.current_date
+        nxt = next((b for b in bars if b.date > today), None)
+        if nxt is None:
+            raise ValueError("これより先の株価データがありません。「取引を終了」してください。")
+        day = Day(self.current, order, memo.strip())
+        if order:
+            day.fill_date = nxt.date.isoformat()
+            half = costs.half_spread(self.symbol) if self.fx else 0.0
+            day.price = nxt.open + (half if order > 0 else -half)
+            day.rate = rate(nxt.date, True)
+            if not self.fx:
+                day.fee = costs.fee(abs(order) * day.price)
+            day.rejected = self._reject_reason(day, costs)
+        self.days.append(day)
+        self.current = nxt.date.isoformat()
+        return day
+
+    def _reject_reason(self, day: Day, costs: Costs) -> str:
+        a = self.account(costs)
+        after = a.qty + day.order
+        if self.fx:
+            value = abs(after) * day.price * day.rate
+            if abs(after) > abs(a.qty) and value > a.equity(day.price, day.rate, True):
+                return "資金が足りません（レバレッジは1倍です）"
+        elif after < 0:
+            return "保有している株数を超えて売れません"
+        elif day.order > 0 and day.order * day.price * day.rate + day.fee > a.cash:
+            return "現金が足りません"
+        return ""
+
+    def finish(self, price: float, rate: float = 1.0) -> None:
+        self.ended, self.final_price, self.final_rate = self.current, price, rate
+
+    def profit(self, price: float, rate: float, costs: Costs) -> float:
+        a = self.account(costs)
+        return a.equity(price, rate, self.fx) - a.deposited
+
+    # --- 保存 ---
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Session":
+        if data.get("version", 0) > FORMAT_VERSION:
+            raise ValueError("新しい版のアプリで作られた記録です。アプリを更新してください。")
+        values = dict(data)
+        values["days"] = [Day(**d) for d in values.get("days", [])]
+        if not str(values.get("id", "")).isalnum():  # ファイル名に使うので英数字だけ
+            raise ValueError("記録ファイルの形式が違います。")
+        return cls(**values)
+
+
+def _apply(a: Account, day: Day, fx: bool, costs: Costs) -> None:
+    order, price, rate = day.order, day.price, day.rate
+    closing = 0
+    if a.qty and (a.qty > 0) != (order > 0):  # 反対売買は、その分を決済する
+        closing = min(abs(order), abs(a.qty))
+        sign = 1 if a.qty > 0 else -1
+        if fx:
+            gain = sign * closing * (price - a.avg) * rate
+            a.cash += gain
+        else:
+            gain = closing * (price * rate - a.avg * a.avg_rate)
+        a.realized += gain
+    if not fx:
+        a.cash -= order * price * rate
+    a.cash -= day.fee
+    a.fees += day.fee
+    opening = abs(order) - closing
+    after = a.qty + order
+    if opening:
+        held = abs(a.qty) - closing
+        a.avg_rate = (a.avg * a.avg_rate * held + price * rate * opening) / (
+            a.avg * held + price * opening)
+        a.avg = (a.avg * held + price * opening) / (held + opening)
+    elif not after:
+        a.avg, a.avg_rate = 0.0, 1.0
+    a.qty = after
+    if costs.tax and closing:  # 取引の中の利益と損失は通算する
+        due = max(0.0, (a.realized - a.fees) * costs.tax_rate / 100)
+        a.cash -= due - a.tax
+        a.tax = due
+
+
+class SessionFiles:
+    """取引ごとに1ファイル。"""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        folder.mkdir(parents=True, exist_ok=True)
+        self.current_file = folder / "current"
+
+    def save(self, session: Session) -> None:
+        path = self.folder / f"{session.id}.json"
+        temp = path.with_suffix(".tmp")
+        temp.write_text(json.dumps(session.to_dict(), ensure_ascii=False, indent=1), encoding="utf-8")
+        temp.replace(path)
+
+    def load_all(self) -> List[Session]:
+        out = []
+        for path in sorted(self.folder.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+            try:
+                out.append(Session.from_dict(json.loads(path.read_text(encoding="utf-8"))))
+            except (OSError, ValueError, TypeError):
+                continue
+        return out
+
+    def exists(self, session_id: str) -> bool:
+        return (self.folder / f"{session_id}.json").exists()
+
+    def set_current(self, session: Optional[Session]) -> None:
+        self.current_file.write_text(session.id if session else "", encoding="utf-8")
+
+    def current(self) -> Optional[Session]:
+        try:
+            wanted = self.current_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+        return next((s for s in self.load_all() if s.id == wanted), None)
+
+
+def export_text(session: Session, bars: Sequence[Bar], costs: Costs) -> str:
+    """AIに貼り付けて評価してもらうための文章。"""
+    end = session.ended or session.current
+    upto = [b for b in bars if session.start <= b.date.isoformat() <= end]
+    price = session.final_price if session.ended else upto[-1].close
+    rate = session.final_rate
+    a = session.account(costs)
+    lines = [
+        "この取引を評価してください。", "",
+        f"銘柄: {session.code} {session.name}",
+        f"取引開始日: {session.start}",
+        f"取引終了日: {session.ended or f'（練習中。{session.current} まで）'}",
+        "入金: " + "、".join(f"{d} に {v:,.0f}円" for d, v in session.deposits),
+        "約定は、判断した日の翌日の始値です。", "",
+        "## 日ごとの判断",
+    ]
+    for d in session.days:
+        text = f"{d.date} {d.action}"
+        if d.order:
+            text += f" {abs(d.order):,} → {d.fill_date} に {d.price:,.5g}で約定" if not d.rejected \
+                else f" {abs(d.order):,} → 約定せず（{d.rejected}）"
+        if d.memo:
+            text += f" ／理由: {d.memo}"
+        lines.append(text)
+    lines += ["", "## この期間の値動き（日付,始値,高値,安値,終値,出来高）"]
+    lines += [f"{b.date},{b.open:g},{b.high:g},{b.low:g},{b.close:g},{b.volume}" for b in upto]
+    lines += [
+        "", "## 結果",
+        f"保有: {a.qty:,}" + (f"（取得価格 {a.avg:,.5g}、評価価格 {price:,.5g}）" if a.qty else ""),
+        f"実現損益: {a.realized:+,.0f}円 ／ 含み損益: {a.unrealized(price, rate, session.fx):+,.0f}円",
+        f"手数料: {a.fees:,.0f}円 ／ 税金: {a.tax:,.0f}円",
+        f"最終の損益: {session.profit(price, rate, costs):+,.0f}円",
+    ]
+    return "\n".join(lines) + "\n"
