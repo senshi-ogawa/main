@@ -56,8 +56,11 @@ class PracticeController(QtCore.QObject):
         self.order_mode = ""  # open 新規 / close 決済 / 空はキー操作
         self.next_amount: Optional[int] = None  # 次に始める練習の資金
         p = self.panel = PracticePanel()
+        self.show_advice = window.settings.value("show_advice") != "false"
+        p.show_advice(self.show_advice)
         p.method.activated.connect(lambda _: self.choose_method(p.method.currentData()))
         p.edit_method.clicked.connect(self.edit_methods)
+        p.advice.clicked.connect(self.toggle_advice)
         p.buy.clicked.connect(lambda: self.add_order(1))
         p.sell.clicked.connect(lambda: self.window.open_action("sell"))
         p.nothing.clicked.connect(self.clear_order)
@@ -66,7 +69,7 @@ class PracticeController(QtCore.QObject):
         p.end.clicked.connect(self.ask_end)
         p.memo.returnPressed.connect(self.window.chart.setFocus)
         for keys, action in (("B", lambda: self.add_order(1)), ("S", lambda: self.add_order(-1)),
-                             ("Esc", self._escape), ("M", self.open_memo),
+                             ("Esc", self._escape), ("M", self.open_memo), ("A", self.toggle_advice),
                              ("Right", self.next_day)):
             shortcut = QtGui.QShortcut(QtGui.QKeySequence(keys), window)
             shortcut.activated.connect(action)
@@ -304,7 +307,7 @@ class PracticeController(QtCore.QObject):
             close = np.array([b.close for b in bars[-25:]])
             facts = [f"{n}日線より{'上' if close[-1] > line else '下' if close[-1] < line else '同じ'}"
                      for n in (5, 25) if len(close) >= n for line in [ind.sma(close, n)[-1]]]
-            if facts:
+            if facts and self.show_advice:
                 note = f"参考：今日の終値は、{'、'.join(facts)}です。"
             now = stall.describe(stall.current(ChartData.from_bars(bars)), 3 if s.fx else 1)
             if now:
@@ -312,11 +315,21 @@ class PracticeController(QtCore.QObject):
             chosen = self.book.find_method(s.method)
             if chosen:
                 result = md.review(s, bars, self.costs, chosen, order, self.order_mode, self.rate, history=False)
-                method = md.to_html(chosen, result, order, "通貨" if s.fx else "株")
+                method = md.to_html(chosen, result, order, "通貨" if s.fx else "株", self.show_advice)
         if self.method_days:
             kept = sum(not broken for broken in self.method_days.values())
             note += f"{'<br>' if note else ''}型どおりだった日：{len(self.method_days)}日のうち{kept}日"
-        self.panel.position.setText(ps.to_html(s, view, after, note, method))
+        self.panel.position.setText(ps.to_html(s, view, after, note, method, self.show_advice))
+
+    def toggle_advice(self) -> None:
+        self.set_show_advice(not self.show_advice)
+
+    def set_show_advice(self, on: bool) -> None:
+        """助言を出すか。建玉の数字と、やめる条件の知らせは、いつも出す。"""
+        self.show_advice = on
+        self.window.settings.setValue("show_advice", "true" if on else "false")
+        self.panel.show_advice(on)
+        self._show_position()
 
     def _show_methods(self) -> None:
         """選べる型の一覧。練習中はその練習の型、練習していなければ次に使う型を選んでおく。"""

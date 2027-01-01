@@ -142,19 +142,19 @@ def review(session: Session, bars: Sequence[Bar], costs: Costs, method: Method, 
                   check(method, state, order, mode, series, i), days)
 
 
-def to_html(method: Method, result: Review, order: int, unit_name: str) -> str:
-    """練習パネルに出す、今日の合図と注文の確認。"""
+def to_html(method: Method, result: Review, order: int, unit_name: str, advise: bool = True) -> str:
+    """練習パネルに出す、今日の合図と注文の確認。advise が False なら、やめる条件の知らせだけ。"""
     lines = []
     if result.stop:
         lines.append(f"<b style='color:#d6303a;'>やめる条件（{method.stop_text}）に達しています</b>")
-    for p in result.plans:
+    for p in result.plans if advise else ():
         signal = method.steps[p.step - 1].signal
         mark = "<b style='color:#d6303a;'>合図が出ています</b>" if p.met else \
             "自分で判断" if signal is None else "計算できません" if p.met is None else "まだ"
         side = "買い" if p.order > 0 else "売り"
         lines.append(f"{p.step} {STEPS[p.step - 1]}（{side} {abs(p.order):,}{unit_name}）："
                      + (f"{signal.text} … " if signal else "") + mark)
-    if order:
+    if order and advise:
         lines.append("<b style='color:#2c7a4b;'>この注文は型どおりです</b>" if not result.today else
                      f"<b style='color:#c0392b;'>型と違います：{'、'.join(result.today)}</b>")
     return "<div style='background:#eef5ff;'>" + "<br>".join(lines) + "</div>" if lines else ""

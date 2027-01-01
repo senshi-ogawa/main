@@ -111,6 +111,35 @@ class TestMethodScreen(TestPracticeScreen):
         self.win.search.returnPressed.emit()
         self.win.practice.start(self.win.chart.data.dates[100], 1_000_000)
 
+    def test_advice_can_be_hidden(self):
+        practice, panel = self.win.practice, self.win.practice.panel
+        practice.toggle_advice()                                     # 練習していないときも切り替えられる
+        practice.toggle_advice()
+        self.begin()
+        practice.set_order(1, 100, "open")
+        shown = panel.position.text()
+        hints = ("2 売りで守る", "建玉はありません", "まず少ない数で買い", "1 買う（買い 100株）",
+                 "この注文は型どおりです", "参考：")
+        for words in hints:
+            self.assertIn(words, shown)
+        panel.advice.click()
+        hidden = panel.position.text()
+        for words in hints:
+            self.assertNotIn(words, hidden)
+        for words in ("差し引き", "全体の損益", "損益ゼロの株価", "この注文が今日の終値で約定すると"):
+            self.assertIn(words, hidden)
+        self.assertEqual(panel.advice.text(), "助言を出す (a)")
+        self.assertEqual(self.win.settings.value("show_advice"), "false")
+        self.assertFalse(self.win.settings_dict()["show_advice"])
+        practice.next_day()                                          # 次の日も隠れたまま
+        self.assertNotIn("2 売りで守る", panel.position.text())
+        method = practice.book.find_method("sample1")
+        stopped = md.Review(None, [], True, ["数が違う"], {})
+        self.assertIn("やめる条件", md.to_html(method, stopped, 100, "株", False))
+        self.assertNotIn("型と違います", md.to_html(method, stopped, 100, "株", False))
+        self.win.apply_settings({**self.win.settings_dict(), "show_advice": True})
+        self.assertIn("2 売りで守る", panel.position.text())
+
     def test_panel_history_and_switching(self):
         self.begin()
         practice, panel = self.win.practice, self.win.practice.panel

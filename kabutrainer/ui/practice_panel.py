@@ -54,10 +54,13 @@ class PracticePanel(QtWidgets.QWidget):
         self.method = QtWidgets.QComboBox()
         self.method.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
         self.edit_method = _button("型を編集")
+        self.advice = _button("")  # 助言の表示と非表示。文字は show_advice が決める
+        self.show_advice(True)
         pick = QtWidgets.QHBoxLayout()
         pick.addWidget(QtWidgets.QLabel("手法の型"))
         pick.addWidget(self.method, 1)
         pick.addWidget(self.edit_method)
+        pick.addWidget(self.advice)
         page = QtWidgets.QWidget()
         inside = QtWidgets.QVBoxLayout(page)
         inside.setContentsMargins(0, 2, 0, 0)
@@ -86,3 +89,6 @@ class PracticePanel(QtWidgets.QWidget):
         layout.addWidget(self.memo)
         layout.addLayout(bottom)
         layout.addWidget(self.tabs, 1)
+
+    def show_advice(self, on: bool) -> None:
+        self.advice.setText("助言を隠す (a)" if on else "助言を出す (a)")
