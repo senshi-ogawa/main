@@ -13,8 +13,12 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from ..chart_data import (MA_PERIODS, ChartData, date_ticks, format_price, moving_average,
                           value_range)
 
-UP = "#d6303a"      # 陽線
-DOWN = "#1f6fc4"    # 陰線
+CANDLE_LINE = "#000000"  # 足の枠とひげ
+RISING_FILL = "#ffffff"  # 陽線は白抜き
+FALLING_FILL = "#000000"  # 陰線は黒塗り
+VOLUME_COLOR = "#9a9a9a"
+UP = "#d6303a"      # 前日比の文字（上げ）
+DOWN = "#1f6fc4"    # 前日比の文字（下げ）
 MA_COLORS = ("#e08a00", "#2c9a57", "#8a4fc0")
 INITIAL_BARS = 120
 MIN_BARS = 15
@@ -103,7 +107,7 @@ class BarsItem(pg.GraphicsObject):
         d = self.data
         start, stop = d.clip(*view.viewRange()[0])
         rising = d.close >= d.open
-        for color, wanted in ((UP, True), (DOWN, False)):
+        for fill, wanted in ((RISING_FILL, True), (FALLING_FILL, False)):
             lines: List[QtCore.QLineF] = []
             rects: List[QtCore.QRectF] = []
             for i in np.flatnonzero(rising[start:stop] == wanted) + start:
@@ -117,8 +121,9 @@ class BarsItem(pg.GraphicsObject):
                     lines.append(QtCore.QLineF(x - BODY, c, x + BODY, c))
                 else:
                     rects.append(QtCore.QRectF(x - BODY, min(o, c), 2 * BODY, abs(c - o)))
-            painter.setPen(pg.mkPen(color))
-            painter.setBrush(pg.mkBrush(color))
+            volume = self.kind == "volume"
+            painter.setPen(pg.mkPen(VOLUME_COLOR if volume else CANDLE_LINE))
+            painter.setBrush(pg.mkBrush(VOLUME_COLOR if volume else fill))
             if lines:
                 painter.drawLines(lines)
             if rects:
