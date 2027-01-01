@@ -21,6 +21,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import drawings as dr
 from .. import indicators as ind
+from .. import stall
 from ..chart_data import ChartData, date_ticks, format_price, period_bars, value_range
 from .shape_layer import ShapeLayer
 
@@ -35,6 +36,8 @@ RIGHT_SPACE = 3          # 最新の足の右に空ける本数
 SELECTION_COLOR = "#f2c14e"
 SELECTION_ALPHA = 55
 LEVEL_COLOR = "#b06a00"    # 損益がゼロになる株価
+STALL_COLOR = "#00808a"    # 停滞 (もみ合い) の上限と下限
+STALL_KEEP = 5             # 抜けた後、札を残す日数
 LEVEL_POS = 0.98           # その札の最初の位置。右端の近く
 HINT_COLOR = "#ff0a78"     # 分析で見つけた形
 HINT_GLOW = "#ffe600"      # その下に敷く明るい帯
@@ -293,6 +296,9 @@ class ChartView(QtWidgets.QWidget):
         self.level: Optional[float] = None  # 練習で全体の損益がゼロになる株価
         self.level_line: Optional[pg.InfiniteLine] = None
         self.level_pos = LEVEL_POS          # その札の左右の位置 (0〜1)
+        self.show_stalls = True             # 停滞の線を出すか
+        self.stalls: List[stall.Stall] = []
+        self.stall_items: list = []
         self.hints: list = []  # 分析の結果を示す線
         self.shapes: List[dr.Shape] = []     # 表示中の銘柄の図形
         self.selected: Optional[dr.Shape] = None
@@ -354,6 +360,7 @@ class ChartView(QtWidgets.QWidget):
         self.level_line = None
         self.hints = []
         self._drag = self.draft = self._hover = None
+        self.stall_items = []
         self._layer = ShapeLayer(self, self.panes[0].plot.getViewBox())
         self.panes[0].plot.getViewBox().drawing = bool(self.tool)
         self.selection_label = QtWidgets.QLabel(self.panes[0].widget)
@@ -413,9 +420,49 @@ class ChartView(QtWidgets.QWidget):
         else:
             self.show_bars(INITIAL_BARS)
         self._draw_notes()
+        self.stalls = stall.find(self.data)
+        self._draw_stalls()
         self._draw_level()
         self._draw_shapes()
         self._show_pin()
+
+    def set_show_stalls(self, on: bool) -> None:
+        self.show_stalls = on
+        self._draw_stalls()
+
+    def _draw_stalls(self) -> None:
+        """停滞の上限と下限の線。わかる前の日は点線、わかった日からは実線。縦軸の範囲は変えない。"""
+        for item in self.stall_items:
+            self.price.removeItem(item)
+        self.stall_items = []
+        if not self.show_stalls or self.data is None or not self.stalls:
+            return
+
+        def add(item, z: float) -> None:
+            item.setZValue(z)
+            self.price.addItem(item, ignoreBounds=True)
+            self.stall_items.append(item)
+
+        for style, width, ends in ((QtCore.Qt.PenStyle.DotLine, 1, lambda s: (s.start - 0.5, s.found)),
+                                   (QtCore.Qt.PenStyle.SolidLine, 2, lambda s: (s.found, s.end + 0.5))):
+            x = [v for s in self.stalls for _ in (s.low, s.high) for v in ends(s)]
+            y = [v for s in self.stalls for price in (s.low, s.high) for v in (price, price)]
+            add(pg.PlotCurveItem(np.array(x, dtype=float), np.array(y), connect="pairs",
+                                 pen=pg.mkPen(STALL_COLOR, width=width, style=style)), 2)
+        last, n = self.stalls[-1], len(self.data)
+        if last.end < n - 1 - STALL_KEEP:
+            return
+        tint = QtGui.QColor(STALL_COLOR)
+        tint.setAlpha(22)
+        add(pg.BarGraphItem(x0=[last.start - 0.5], x1=[last.end + 0.5], y0=[last.low], y1=[last.high],
+                            brush=pg.mkBrush(tint), pen=pg.mkPen(None)), -12)
+        # 札は左に置く。停滞の前の株価は線の外にあるので、足と重なりにくく、抜けた日の足も隠さない
+        state = {1: "停滞を上に抜けた", -1: "停滞を下に抜けた", 0: "停滞中"}[last.broke]
+        label = pg.TextItem(f"{state}\n上限 {last.high:,.{self.decimals}f}\n下限 {last.low:,.{self.decimals}f}",
+                            color="w" if last.broke else STALL_COLOR,
+                            fill=pg.mkBrush(STALL_COLOR if last.broke else "#ffffffd0"), anchor=(1, 0.5))
+        label.setPos(last.start - 1, (last.low + last.high) / 2)
+        add(label, 4)
 
     def set_level(self, price: Optional[float]) -> None:
         self.level = price

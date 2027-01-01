@@ -14,7 +14,8 @@ from .chart_data import ChartData
 from .data.store import Bar
 from .position import price_text
 from .practice import Costs, Day, Session
-from .rules import STEPS, Method, Rulebook, Series
+from . import stall
+from .rules import STALL, STEPS, Method, Rulebook, Series
 
 FEW = 30            # これより少なければ、成績は目安にならないと書く
 DETAILS = 30        # 1回ごとの記録を書く上限
@@ -110,7 +111,11 @@ def _method_lines(method: Method, book: Rulebook) -> List[str]:
              "- 買いと売り建ては、同じ銘柄で同時に持てる。",
              "- 1単元は、株なら100株。為替は練習で決めた通貨の数。",
              "- 全体の損益は、練習を始めてからの確定した損益と含み損益の合計。前の回の損益も入る。",
-             "- 同じ日に2つ以上の合図が出たら、どれか1つを選ぶ。", "", "## 段階ごとの動き"]
+             "- 同じ日に2つ以上の合図が出たら、どれか1つを選ぶ。", ]
+    if any(s.signal and {s.signal.left, s.signal.right} & set(STALL) for s in method.steps):
+        lines.append(f"- もみ合いの上限・下限は、終値が{stall.DAYS}日間、1日の平均の値幅の{stall.WIDTH:g}倍以内で行き来したときに決まる線。"
+                     "終値が線を抜けた日まで有効で、もみ合いがない日は合図は出ない。")
+    lines += ["", "## 段階ごとの動き"]
     for n, (name, step) in enumerate(zip(STEPS, method.steps), 1):
         do = {1: f"{step.units}単元を買う", 2: f"{step.units}単元を売り建てる", 3: f"{step.units}単元を売り建てる",
               4: "売り建てを全部買い戻す", 5: f"{step.units}単元を買い増す", 6: "買いを全部売る"}[n]

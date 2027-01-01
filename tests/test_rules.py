@@ -53,7 +53,7 @@ class TestRules(unittest.TestCase):
     def test_every_operand_can_be_evaluated_and_disabled_rules_are_ignored(self):
         opens = [100 + (i % 7) * 3 for i in range(120)]
         rules = [rl.Rule("no_buy", key, default, "ge", "number", -1e9)
-                 for key, (_label, _unit, default) in rl.OPERANDS.items() if key not in ("loss", "gain")]
+                 for key, (_label, _unit, default) in rl.OPERANDS.items() if key not in ("loss", "gain", *rl.STALL)]  # もみ合いの線は、停滞していないと値がない
         self.assertEqual(len(last(judge(opens, [0] * 119 + [100], *rules))), len(rules))
         off = rl.Rule("no_buy", right_n=0, enabled=False)
         self.assertEqual(judge(opens[:2], [0, 100], off), {})
