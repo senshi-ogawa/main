@@ -19,6 +19,7 @@ from ..data.fetch import JST
 from ..data.store import PriceStore, Symbol
 from ..pattern_stats import PatternStats
 from .chart import ChartView
+from .draw_box import DrawBox
 from .fetch_dialog import FetchDialog, duration
 from .flow import BarDock, FlowBox
 from .help_text import HELP
@@ -151,6 +152,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for w in dr.WIDTHS:
             menu.addAction(f"{w:.0f}", lambda w=w: self.set_shape_width(w))
         self.width_button.setMenu(menu)
+        self.draw_box.width_button.setMenu(menu)
         self.width_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
         r.add_button(page, "削除", self.delete_shape)
         r.add_button(page, "全消去", self.ask_clear_shapes)
@@ -194,6 +196,8 @@ class MainWindow(QtWidgets.QMainWindow):
         r.add_button(page, "バージョン情報", lambda: self._show_help(
             "バージョン情報", f"株取引練習アプリ {__version__}"))
         r.setCurrentIndex(3)
+        r.currentChanged.connect(self._tab_changed)
+        r.tabBarClicked.connect(self._tab_changed)
 
         option = QtWidgets.QMainWindow.DockOption
         self.setDockOptions(option.AnimatedDocks | option.AllowNestedDocks | option.AllowTabbedDocks)
@@ -222,11 +226,41 @@ class MainWindow(QtWidgets.QMainWindow):
             chart.shape_width = width if width in dr.WIDTHS else dr.DEFAULT_WIDTH
         except (TypeError, ValueError):
             pass
+        box = self.draw_box = DrawBox(chart)
+        box.hide()
+        self.draw_pos = self.settings.value("draw_box", QtCore.QPoint(360, 70))
+        self._tab_before_drawing = 3
+        box.tool_chosen.connect(chart.set_tool)
+        box.color.clicked.connect(self._pick_shape_color)
+        box.delete.clicked.connect(self.delete_shape)
+        box.clear.clicked.connect(self.ask_clear_shapes)
+        box.finish.clicked.connect(lambda: self.ribbon.setCurrentIndex(self._tab_before_drawing))
+        box.moved.connect(self._keep_draw_pos)
         chart.shapes_changed.connect(self._save_shapes)
         chart.tool_changed.connect(self._show_tool)
         for key in (QtCore.Qt.Key.Key_Delete, QtCore.Qt.Key.Key_Backspace):  # Mac の delete は Backspace
             QtGui.QShortcut(QtGui.QKeySequence(key), chart, chart.delete_shape,
                             context=QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
+
+    def _keep_draw_pos(self) -> None:
+        self.draw_pos = self.draw_box.pos()
+        self.settings.setValue("draw_box", self.draw_pos)
+
+    def _tab_changed(self, index: int) -> None:
+        """「描画」タブを開いている間だけ、描画の道具の箱を出す。"""
+        if index < 0:
+            return
+        drawing = self.ribbon.tabText(index) == "描画"
+        if not drawing:
+            self._tab_before_drawing = index
+            if self.chart.tool:
+                self.chart.set_tool("")
+        box = self.draw_box
+        box.setVisible(drawing)
+        if drawing:
+            box.adjustSize()
+            box.place(self.draw_pos.x(), self.draw_pos.y())
+            box.raise_()
 
     def _save_shapes(self) -> None:
         if self.current:
@@ -235,6 +269,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _show_tool(self, tool: str) -> None:
         for key, button in self.tool_buttons.items():
             button.setChecked(key == tool)
+        self.draw_box.show_tool(tool)
         if tool:
             how = "クリック" if tool == dr.HLINE else "ドラッグ"
             self.status.setText(f"チャートの上を{how}すると{dr.KINDS[tool]}を描きます。「選択」でやめます。")
@@ -243,6 +278,7 @@ class MainWindow(QtWidgets.QMainWindow):
         pix = QtGui.QPixmap(16, 16)
         pix.fill(QtGui.QColor(self.chart.shape_color))
         self.color_button.setIcon(QtGui.QIcon(pix))
+        self.draw_box.show_style(QtGui.QIcon(pix), self.chart.shape_width)
         self.width_button.setText(f"太さ {self.chart.shape_width:.0f}")
 
     def _pick_shape_color(self) -> None:
@@ -301,6 +337,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if hasattr(self, "action_box"):
             QtCore.QTimer.singleShot(0, self.action_box,
                                      lambda: self.action_box.place(self.action_pos.x(), self.action_pos.y()))
+            QtCore.QTimer.singleShot(0, self.draw_box,
+                                     lambda: self.draw_box.place(self.draw_pos.x(), self.draw_pos.y()))
 
     def _build_action_box(self) -> None:
         settings = QtCore.QSettings(str(self.db.parent / "window.ini"), QtCore.QSettings.Format.IniFormat)

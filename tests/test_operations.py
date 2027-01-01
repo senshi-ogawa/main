@@ -129,6 +129,25 @@ class TestOperations(TestPracticeScreen):
         self.assertEqual(len(chart.data), 141)
         self.assertTrue(self.win.action_box.isVisible())
 
+    def test_unrealized_gain_is_at_the_top_of_the_box(self):
+        self.pick("7203")
+        practice, box = self.win.practice, self.win.action_box
+        practice.start(self.win.chart.data.dates[100], 10_000_000)
+        self.assertIn("保有なし", box.gain.text())
+        practice.set_order(1, 100, "open")
+        practice.next_day()
+        practice.next_day()
+        price, rate = practice.latest_price()
+        gain = round(practice.session.account(practice.costs).unrealized(price, rate))
+        self.assertNotEqual(gain, 0)
+        self.assertIn(f"{gain:+,}円", box.gain.text())
+        self.assertIn("含み益" if gain > 0 else "含み損", box.gain.text())
+        self.assertLess(box.gain.y(), box.title.y())
+        self.assertLess(box.title.y(), box.buttons["next"].y())
+        practice.close_all(1)
+        practice.next_day()
+        self.assertIn("保有なし", box.gain.text())
+
     def test_action_box_buys_and_sells_a_held_lot(self):
         self.start()
         practice, box = self.win.practice, self.win.action_box

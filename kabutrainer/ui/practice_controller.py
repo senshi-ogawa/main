@@ -327,6 +327,7 @@ class PracticeController(QtCore.QObject):
             p.summary.setText("始めたい日のローソク足を右クリックして「ここを練習開始日とする」を選んでください。")
             p.order_label.clear()
             self.window.show_account("―", "―", "―")
+            self.window.action_box.show_gain(None)
             return
         a = s.account(self.costs)
         bars = self.store.bars(s.symbol, end=s.current_date)
@@ -345,6 +346,9 @@ class PracticeController(QtCore.QObject):
             f"（実現 {a.realized:+,.0f}、手数料 {a.fees:,.0f}、税金 {a.tax:,.0f}）")
         self.window.show_account(s.current.replace("-", "/"), f"{a.cash:,.0f}円",
                                  f"{a.equity(price, rate, s.fx):,.0f}円")
+        cost = sum(abs(qty) * price * lot_rate for _date, qty, price, lot_rate in a.lots)
+        gain = a.unrealized(price, rate, s.fx)
+        self.window.action_box.show_gain(gain if a.lots else None, gain / cost if cost else 0.0)
         judged = self._judge() if self.rule_mode != "非表示" else {}
         p.history.setColumnHidden(4, not judged)
         for d in reversed(s.days):

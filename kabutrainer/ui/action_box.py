@@ -1,16 +1,21 @@
-"""練習中にチャートの上に出る、大きな操作ボタンの箱。上の帯をドラッグして動かせる。
+"""練習中にチャートの上に出る、大きな操作ボタンの箱。一番上に含み損益を出す。
 
 「買う」「売る」を押すと、箱の下の方に続きの選択肢や株数の欄が出る。
 選んだ内容は注文になり、「1日進める」で次の日の始値で約定する。
 """
 from __future__ import annotations
 
+from typing import Optional
+
 from PySide6 import QtCore, QtWidgets
+
+from .floating_box import FloatingBox
 
 # (名前, 表示, 色)。並びは左上から右へ
 BUTTONS = (("back", "◀ 1日戻る", "#6b7280"), ("next", "1日進める ▶", "#2c8a4b"),
            ("buy", "買う", "#d6303a"), ("sell", "売る", "#1f6fc4"))
 HOVER = "#dbeafe"
+GAIN, LOSS, EVEN = "#d6303a", "#1f6fc4", "#555555"  # 前日比と同じく、プラスは赤、マイナスは青
 
 
 def _button(text: str, slot=None, height: int = 34) -> QtWidgets.QPushButton:
@@ -63,20 +68,17 @@ class LotRow(QtWidgets.QFrame):
             self.clicked.emit()
 
 
-class ActionBox(QtWidgets.QFrame):
-    moved = QtCore.Signal()
+class ActionBox(FloatingBox):
     resized = QtCore.Signal()  # 中身が変わって大きさが変わった
 
     def __init__(self, parent: QtWidgets.QWidget, practice) -> None:
-        super().__init__(parent)
+        super().__init__(parent, "actions", "練習の操作")
         self.practice = practice
-        self.setObjectName("actions")
-        self.setStyleSheet("#actions { background: white; border: 2px solid #555; border-radius: 10px; }")
-        self._grab = None
-        title = QtWidgets.QLabel("⠿ 練習の操作（ここをドラッグで移動）")
-        title.setStyleSheet("color:#555; font-size:12px;")
-        title.setCursor(QtCore.Qt.CursorShape.SizeAllCursor)
-        title.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.gain = QtWidgets.QLabel()
+        self.gain.setTextFormat(QtCore.Qt.TextFormat.RichText)
+        self.gain.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        self.gain.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.show_gain(None)
         grid = QtWidgets.QGridLayout()
         grid.setSpacing(8)
         self.buttons = {}
@@ -100,7 +102,8 @@ class ActionBox(QtWidgets.QFrame):
         self.finish = _button("練習を終了する")
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(10, 6, 10, 10)
-        layout.addWidget(title)
+        layout.addWidget(self.gain)
+        layout.addWidget(self.title)
         layout.addLayout(grid)
         layout.addLayout(self.area)
         layout.addWidget(self.order)
@@ -110,6 +113,18 @@ class ActionBox(QtWidgets.QFrame):
         self.choices: dict = {}
         self.rows: list = []
         self.quantity = None
+
+    def show_gain(self, value: Optional[float], percent: float = 0.0) -> None:
+        """含み損益。保有がなければ value は None。"""
+        amount = round(value or 0)
+        color = GAIN if amount > 0 else LOSS if amount < 0 else EVEN
+        name = "含み損" if amount < 0 else "含み益"
+        note = "保有なし" if value is None else f"{percent:+.2%}"
+        number = f"{amount:+,}" if amount else "0"
+        self.gain.setText(
+            f"<span style='color:#333; font-size:14px; font-weight:bold;'>{name}</span>"
+            f"<span style='color:{color}; font-size:14px;'>　{note}</span><br>"
+            f"<span style='color:{color}; font-size:32px; font-weight:800;'>{number}円</span>")
 
     # --- 「買う」「売る」の続き ---
 
@@ -232,28 +247,3 @@ class ActionBox(QtWidgets.QFrame):
         self.layout().activate()
         self.adjustSize()
         self.resized.emit()
-
-    # --- 移動 ---
-
-    def place(self, x: int, y: int) -> None:
-        """親の中に収まる位置へ置く。"""
-        room = self.parentWidget()
-        x = max(0, min(x, room.width() - self.width()))
-        y = max(0, min(y, room.height() - self.height()))
-        self.move(x, y)
-
-    def mousePressEvent(self, ev) -> None:
-        self._grab = ev.position().toPoint()
-        ev.accept()
-
-    def mouseMoveEvent(self, ev) -> None:
-        if self._grab is not None:
-            p = self.pos() + ev.position().toPoint() - self._grab
-            self.place(p.x(), p.y())
-        ev.accept()
-
-    def mouseReleaseEvent(self, ev) -> None:
-        if self._grab is not None:
-            self._grab = None
-            self.moved.emit()
-        ev.accept()
