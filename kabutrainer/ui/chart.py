@@ -22,7 +22,9 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from .. import drawings as dr
 from .. import indicators as ind
 from .. import stall
+from ..ask_ai import day_name
 from ..chart_data import ChartData, date_ticks, format_price, period_bars, value_range
+from .floating_box import FloatingBox
 from .shape_layer import ShapeLayer
 
 CANDLE_LINE = "#000000"  # 足の枠とひげ
@@ -53,6 +55,7 @@ class DateAxis(pg.AxisItem):
     def __init__(self) -> None:
         super().__init__(orientation="bottom")
         self.data: Optional[ChartData] = None
+        self.hidden = False  # 日付の代わりに「何日前」と書く
 
     def set_data(self, data: Optional[ChartData]) -> None:
         self.data = data
@@ -67,6 +70,8 @@ class DateAxis(pg.AxisItem):
         return [(1, list(self._labels))]
 
     def tickStrings(self, values, scale, spacing):
+        if self.hidden:
+            return [day_name(self.data, int(v), True) for v in values]
         return [self._labels.get(int(v), "") for v in values]
 
 
@@ -296,6 +301,7 @@ class ChartView(QtWidgets.QWidget):
         self.level: Optional[float] = None  # 練習で全体の損益がゼロになる株価
         self.level_line: Optional[pg.InfiniteLine] = None
         self.level_pos = LEVEL_POS          # その札の左右の位置 (0〜1)
+        self.hidden = False                 # 撮影のとき、日付を伏せる
         self.show_stalls = True             # 停滞の線を出すか
         self.stalls: List[stall.Stall] = []
         self.stall_items: list = []
@@ -425,6 +431,31 @@ class ChartView(QtWidgets.QWidget):
         self._draw_level()
         self._draw_shapes()
         self._show_pin()
+
+    def shoot(self, hidden: bool) -> QtGui.QPixmap:
+        """チャートだけの画像。上に浮かぶ箱は写さない。hidden なら日付を「何日前」に替える。"""
+        boxes = [w for w in self.findChildren(QtWidgets.QWidget, options=QtCore.Qt.FindChildOption.FindDirectChildrenOnly)
+                 if isinstance(w, FloatingBox) and w.isVisible()]
+
+        def switch(on: bool) -> None:
+            self.hidden = on
+            for pane in self.panes:
+                pane.date_axis.hidden = on
+                pane.date_axis.picture = None
+                pane.date_axis.update()
+            self._refresh_info()
+
+        if hidden and self.selection_label.isVisible():
+            boxes.append(self.selection_label)  # 選んだ範囲の日付が書いてある
+        for box in boxes:
+            box.hide()
+        switch(hidden)
+        try:
+            return self.grab()
+        finally:
+            switch(False)
+            for box in boxes:
+                box.show()
 
     def set_show_stalls(self, on: bool) -> None:
         self.show_stalls = on
@@ -1072,7 +1103,8 @@ class ChartView(QtWidgets.QWidget):
         def colored(color: str, text: str) -> str:
             return f"<span style='color:{color}'>{text}</span>"
 
-        parts = [f"<b>{d.dates[i]:%Y/%m/%d}</b>（{'月火水木金土日'[d.dates[i].weekday()]}）",
+        parts = [f"<b>{day_name(d, i, self.hidden)}</b>"
+                 + ("" if self.hidden else f"（{'月火水木金土日'[d.dates[i].weekday()]}）"),
                  f"始 {price(d.open[i])}", f"高 {price(d.high[i])}",
                  f"安 {price(d.low[i])}", f"終 <b>{price(d.close[i])}</b>"]
         if i and d.close[i - 1]:
