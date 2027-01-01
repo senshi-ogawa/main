@@ -1,57 +1,164 @@
-"""メイン画面。左で銘柄を探し、右にチャートを出す。"""
+"""メイン画面。上に情報バーとリボン、中央にチャート、右に銘柄一覧。"""
 from __future__ import annotations
 
+import datetime as dt
+import json
 import sys
 from pathlib import Path
 from typing import List, Optional
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from ..chart_data import ChartData, price_decimals, search_symbols
+from .. import __version__
+from .. import indicators as ind
+from ..chart_data import PERIODS, ChartData, price_decimals, search_symbols
+from ..data.fetch import JST
 from ..data.store import PriceStore, Symbol
 from .chart import ChartView
+from .help_text import HELP
+from .indicator_dialog import IndicatorDialog
+from .ribbon import Ribbon
+from .symbol_list import SymbolModel
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-class SymbolModel(QtCore.QAbstractListModel):
-    def __init__(self) -> None:
-        super().__init__()
-        self.items: List[Symbol] = []
-
-    def set_items(self, items: List[Symbol]) -> None:
-        self.beginResetModel()
-        self.items = items
-        self.endResetModel()
-
-    def rowCount(self, parent=QtCore.QModelIndex()) -> int:
-        return 0 if parent.isValid() else len(self.items)
-
-    def data(self, index, role=QtCore.Qt.ItemDataRole.DisplayRole):
-        if not index.isValid():
-            return None
-        s = self.items[index.row()]
-        if role == QtCore.Qt.ItemDataRole.DisplayRole:
-            return f"{s.code}  {s.name}"
-        if role == QtCore.Qt.ItemDataRole.ToolTipRole:
-            return "  ".join(t for t in (s.code, s.name, s.market, s.sector) if t)
-        return None
+def last_weekday_before(today: dt.date) -> dt.date:
+    d = today - dt.timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= dt.timedelta(days=1)
+    return d
 
 
 class MainWindow(QtWidgets.QMainWindow):
-    def __init__(self, db: Path) -> None:
+    def __init__(self, db: Path, auto_refresh: bool = False) -> None:
         super().__init__()
         self.db = db
         self.store = PriceStore(db)
+        self.auto_refresh = auto_refresh  # 開いた銘柄が古ければ、その銘柄だけ取得する
         self.symbols: List[Symbol] = []
         self.current: Optional[Symbol] = None
-        self.process: Optional[QtCore.QProcess] = None
+        self.process: Optional[QtCore.QProcess] = None   # 全銘柄の更新
+        self.refresher: Optional[QtCore.QProcess] = None  # 開いた銘柄の更新
+        self._refreshed: set[str] = set()
         self._stopping = False
         self._last_line = ""
+        self.indicator_file = db.parent / "indicators.json"
+        self.settings = QtCore.QSettings(str(db.parent / "window.ini"),
+                                         QtCore.QSettings.Format.IniFormat)
 
         self.setWindowTitle("株取引練習アプリ")
-        self.resize(1200, 760)
+        self.resize(1360, 860)
 
+        self.chart = ChartView()
+        self.chart.indicators = self._load_indicators()
+        self._build_top()
+        self._build_center()
+        self._build_symbol_dock()
+        self.status = QtWidgets.QLabel()
+        self.statusBar().addWidget(self.status, 1)
+
+        self._default_layout = self.saveState()
+        saved = self.settings.value("state")
+        if saved is not None:
+            self.restoreGeometry(self.settings.value("geometry"))
+            self.restoreState(saved)
+        self.reload()
+        self.search.setFocus()
+
+    # --- 画面の組み立て ---
+
+    def _build_top(self) -> None:
+        bar = QtWidgets.QFrame()
+        bar.setFrameShape(QtWidgets.QFrame.Shape.StyledPanel)
+        row = QtWidgets.QHBoxLayout(bar)
+        row.setContentsMargins(10, 4, 10, 4)
+        self.title = QtWidgets.QLabel()
+        font = self.title.font()
+        font.setPointSizeF(font.pointSizeF() * 1.4)
+        font.setBold(True)
+        self.title.setFont(font)
+        self.title.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        row.addWidget(self.title)
+        row.addStretch(1)
+        self.practice_labels = []
+        for name in ("練習日", "現金", "総資産"):
+            label = QtWidgets.QLabel(f"{name}：―")
+            label.setToolTip("ステップ3（練習機能）で表示します")
+            row.addSpacing(18)
+            row.addWidget(label)
+            self.practice_labels.append(label)
+
+        self.ribbon = r = Ribbon()
+        page = r.add_page("ファイル")
+        self.update_button = r.add_button(page, "株価データの更新", self._toggle_update)
+        for text in ("記録ファイルの保存", "読み込み", "すべて書き出し", "AI用に書き出し"):
+            r.add_button(page, text, later="ステップ3")
+        page = r.add_page("練習")
+        for text in ("取引開始日", "次の日へ →", "買い (b)", "売り (s)", "何もしない",
+                     "理由メモ (m)", "入金", "取引を終了"):
+            r.add_button(page, text, later="ステップ3")
+        page = r.add_page("描画")
+        for text in ("選択", "直線", "水平線", "矩形", "色", "太さ", "削除", "全消去"):
+            r.add_button(page, text, later="ステップ4")
+        page = r.add_page("指標")
+        for text, place in (("重ねる指標を追加", ind.OVERLAY), ("サブ枠を追加", ind.PANE)):
+            button = r.add_button(page, text, lambda: None)
+            menu = QtWidgets.QMenu(button)
+            for spec in ind.SPECS.values():
+                if spec.place == place:
+                    menu.addAction(spec.label, lambda k=spec.key: self.add_indicator(k))
+            button.setMenu(menu)
+            button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
+        r.add_button(page, "設定・削除", self._edit_indicators)
+        r.add_button(page, "初期値に戻す", lambda: self.set_indicators(ind.defaults()))
+        page = r.add_page("表示")
+        r.add_button(page, "拡大", lambda: self.chart.zoom_x(0.7))
+        r.add_button(page, "縮小", lambda: self.chart.zoom_x(1 / 0.7))
+        r.add_button(page, "自動調整", self.chart.fit)
+        r.add_button(page, "銘柄一覧の表示切り替え",
+                     lambda: self.dock.setVisible(not self.dock.isVisible()))
+        r.add_button(page, "配置を初期状態に戻す", self.reset_layout)
+        page = r.add_page("ノート")
+        for text in ("取引ルール", "取引のコツ帳"):
+            r.add_button(page, text, later="ステップ3")
+        page = r.add_page("設定")
+        for text in ("手数料と税金", "FXのスプレッド", "キー操作の変更"):
+            r.add_button(page, text, later="ステップ3")
+        page = r.add_page("ヘルプ")
+        for text, body in HELP.items():
+            r.add_button(page, text, lambda t=text, b=body: self._show_help(t, b))
+        r.add_button(page, "バージョン情報", lambda: self._show_help(
+            "バージョン情報", f"株取引練習アプリ {__version__}"))
+        r.setCurrentIndex(3)
+        r.setFixedHeight(r.sizeHint().height())
+
+        top = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(top)
+        layout.setContentsMargins(4, 4, 4, 0)
+        layout.setSpacing(2)
+        layout.addWidget(bar)
+        layout.addWidget(r)
+        self.setMenuWidget(top)
+
+    def _build_center(self) -> None:
+        periods = QtWidgets.QHBoxLayout()
+        self.period_buttons = {}
+        for name in PERIODS:
+            button = QtWidgets.QToolButton()
+            button.setText(name)
+            button.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+            button.clicked.connect(lambda _=False, n=name: self.chart.show_period(n))
+            periods.addWidget(button)
+            self.period_buttons[name] = button
+        periods.addStretch(1)
+        main = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(main)
+        layout.addWidget(self.chart, 1)
+        layout.addLayout(periods)
+        self.setCentralWidget(main)
+
+    def _build_symbol_dock(self) -> None:
         self.search = QtWidgets.QLineEdit()
         self.search.setPlaceholderText("コードか銘柄名で検索")
         self.search.setClearButtonEnabled(True)
@@ -60,49 +167,70 @@ class MainWindow(QtWidgets.QMainWindow):
         self.search.installEventFilter(self)
 
         self.model = SymbolModel()
-        self.list = QtWidgets.QListView()
+        self.list = QtWidgets.QTreeView()
         self.list.setModel(self.model)
-        self.list.setUniformItemSizes(True)
+        self.list.setRootIsDecorated(False)
+        self.list.setUniformRowHeights(True)
+        self.list.setAllColumnsShowFocus(True)
+        self.list.setStyleSheet(
+            "QTreeView::item:selected{background:#e8e8e8;color:black;"
+            "border-top:1px solid black;border-bottom:1px solid black;}")
+        header = self.list.header()
+        header.setStretchLastSection(False)
+        for col, width in enumerate((70, 130, 70, 60, 62)):
+            header.resizeSection(col, width)
+        header.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.Stretch)
         self.list.selectionModel().currentChanged.connect(self._row_changed)
 
-        self.update_button = QtWidgets.QPushButton("データ更新")
-        self.update_button.clicked.connect(self._toggle_update)
+        box = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(box)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.addWidget(self.search)
+        layout.addWidget(self.list, 1)
+        self.dock = QtWidgets.QDockWidget("銘柄一覧", self)
+        self.dock.setObjectName("symbols")  # 配置の保存に使う
+        self.dock.setWidget(box)
+        box.setMinimumWidth(330)
+        self.addDockWidget(QtCore.Qt.DockWidgetArea.RightDockWidgetArea, self.dock)
+        self.resizeDocks([self.dock], [430], QtCore.Qt.Orientation.Horizontal)
 
-        side = QtWidgets.QWidget()
-        side_layout = QtWidgets.QVBoxLayout(side)
-        side_layout.addWidget(self.search)
-        side_layout.addWidget(self.list, 1)
-        side_layout.addWidget(self.update_button)
+    def reset_layout(self) -> None:
+        self.restoreState(self._default_layout)
+        self.dock.setFloating(False)
+        self.dock.show()
+        self.resizeDocks([self.dock], [430], QtCore.Qt.Orientation.Horizontal)
 
-        self.title = QtWidgets.QLabel()
-        font = self.title.font()
-        font.setPointSizeF(font.pointSizeF() * 1.5)
-        font.setBold(True)
-        self.title.setFont(font)
-        self.title.setTextFormat(QtCore.Qt.TextFormat.PlainText)
-        self.chart = ChartView()
-        main = QtWidgets.QWidget()
-        main_layout = QtWidgets.QVBoxLayout(main)
-        main_layout.addWidget(self.title)
-        main_layout.addWidget(self.chart, 1)
+    def _show_help(self, title: str, body: str) -> None:
+        QtWidgets.QMessageBox.information(self, title, body)
 
-        splitter = QtWidgets.QSplitter()
-        splitter.addWidget(side)
-        splitter.addWidget(main)
-        splitter.setStretchFactor(1, 1)
-        splitter.setSizes([260, 940])
-        self.setCentralWidget(splitter)
+    # --- 指標 ---
 
-        self.status = QtWidgets.QLabel()
-        self.statusBar().addWidget(self.status, 1)
-        self.reload()
-        self.search.setFocus()
+    def _load_indicators(self) -> List[ind.Indicator]:
+        try:
+            saved = json.loads(self.indicator_file.read_text(encoding="utf-8"))
+            return [ind.Indicator.from_dict(d) for d in saved]
+        except (OSError, ValueError, KeyError, TypeError):
+            return ind.defaults()
+
+    def set_indicators(self, items: List[ind.Indicator]) -> None:
+        self.chart.set_indicators(items)
+        self.indicator_file.write_text(
+            json.dumps([i.to_dict() for i in items], ensure_ascii=False, indent=1), encoding="utf-8")
+
+    def add_indicator(self, key: str) -> None:
+        self.set_indicators(self.chart.indicators + [ind.Indicator.new(key)])
+
+    def _edit_indicators(self) -> None:
+        dialog = IndicatorDialog(self.chart.indicators, self)
+        if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
+            self.set_indicators(dialog.items)
 
     # --- 銘柄 ---
 
     def reload(self) -> None:
         """銘柄一覧と、表示中の銘柄のチャートを読み直す。"""
         self.symbols = self.store.symbols()
+        self.model.quotes = self.store.latest_quotes()
         keep = self.current.symbol if self.current else None
         self._filter(self.search.text())
         if keep is None:
@@ -110,7 +238,7 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self._show(next((s for s in self.symbols if s.symbol == keep), self.current))
         if not self.symbols:
-            self.title.setText("まだ株価データがありません。左下の「データ更新」を押してください。")
+            self.title.setText("まだ株価データがありません。「ファイル」タブの「株価データの更新」を押してください。")
 
     def _filter(self, text: str) -> None:
         self.model.set_items(search_symbols(self.symbols, text))
@@ -119,7 +247,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _select_row(self, row: int) -> None:
         if row < self.model.rowCount():
-            index = self.model.index(row)
+            index = self.model.index(row, 0)
             self.list.setCurrentIndex(index)
             self.list.scrollTo(index)
 
@@ -137,9 +265,9 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self.chart.set_data(None)
         if self.process is None:
-            last = self.store.last_date(symbol.symbol)
-            self.status.setText(f"{len(data):,}日分（最新 {last:%Y/%m/%d}）" if last
+            self.status.setText(f"{len(data):,}日分（最新 {data.dates[-1]:%Y/%m/%d}）" if data
                                 else "この銘柄の株価データはまだありません")
+        self._refresh_current()
 
     def eventFilter(self, obj, event) -> bool:
         if (obj is self.search and event.type() == QtCore.QEvent.Type.KeyPress
@@ -153,6 +281,46 @@ class MainWindow(QtWidgets.QMainWindow):
     # --- データ更新 ---
     # 時間がかかり、待ち時間の途中でも止められる必要があるので別プロセスで動かす。
 
+    def _new_process(self) -> QtCore.QProcess:
+        p = QtCore.QProcess(self)
+        env = QtCore.QProcessEnvironment.systemEnvironment()
+        env.insert("PYTHONUTF8", "1")
+        p.setProcessEnvironment(env)
+        p.setWorkingDirectory(str(ROOT))
+        p.setProcessChannelMode(QtCore.QProcess.ProcessChannelMode.MergedChannels)
+        return p
+
+    def needs_refresh(self, symbol: Symbol) -> bool:
+        last = self.store.last_date(symbol.symbol)
+        return last is None or last < last_weekday_before(dt.datetime.now(JST).date())
+
+    def _refresh_current(self) -> None:
+        """表示中の銘柄が古ければ、その銘柄だけ取得する。1回の起動で銘柄ごとに1度。"""
+        s = self.current
+        if (not self.auto_refresh or s is None or self.process is not None
+                or self.refresher is not None or s.symbol in self._refreshed
+                or not self.needs_refresh(s)):
+            return
+        self._refreshed.add(s.symbol)
+        self.refresher = p = self._new_process()
+        p.finished.connect(lambda code, _status=None, sym=s.symbol: self._refresh_finished(sym, code))
+        self.status.setText(f"{s.code} を最新にしています…")
+        p.start(sys.executable, ["-m", "kabutrainer", "--db", str(self.db),
+                                 "update", "--skip-list", "--symbols", s.symbol])
+
+    def _refresh_finished(self, symbol: str, code: int) -> None:
+        if self.refresher is not None:
+            self.refresher.deleteLater()
+            self.refresher = None
+        self.model.quotes = self.store.latest_quotes()
+        self.list.viewport().update()
+        if self.current and self.current.symbol == symbol:
+            self._show(self.current)
+            if code != 0:
+                self.status.setText("この銘柄を最新にできませんでした。保存済みのデータを表示しています。")
+        else:
+            self._refresh_current()  # 待っている間に別の銘柄を開いた
+
     def _toggle_update(self) -> None:
         if self.process is None:
             self.start_update(["-m", "kabutrainer", "--db", str(self.db), "update"])
@@ -160,12 +328,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.stop_update()
 
     def start_update(self, args: List[str]) -> None:
-        p = QtCore.QProcess(self)
-        env = QtCore.QProcessEnvironment.systemEnvironment()
-        env.insert("PYTHONUTF8", "1")
-        p.setProcessEnvironment(env)
-        p.setWorkingDirectory(str(ROOT))
-        p.setProcessChannelMode(QtCore.QProcess.ProcessChannelMode.MergedChannels)
+        p = self._new_process()
         p.readyReadStandardOutput.connect(self._read_progress)
         p.finished.connect(self._update_finished)
         p.errorOccurred.connect(self._update_error)
@@ -206,17 +369,22 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.process is not None:
             self.process.deleteLater()
             self.process = None
-        self.update_button.setText("データ更新")
+        self.update_button.setText("株価データの更新")
         self.reload()
         latest = self.store.latest_date()
         self.status.setText(message + (f"（最新 {latest:%Y/%m/%d}）" if latest else ""))
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:
-        if self.process is not None:
-            p, self.process = self.process, None
-            p.blockSignals(True)
-            p.kill()
-            p.waitForFinished(3000)
+        for name in ("process", "refresher"):
+            p = getattr(self, name)
+            if p is not None:
+                setattr(self, name, None)
+                p.blockSignals(True)
+                p.kill()
+                p.waitForFinished(3000)
+        self.settings.setValue("geometry", self.saveGeometry())
+        self.settings.setValue("state", self.saveState())
+        self.settings.sync()
         self.store.close()
         super().closeEvent(event)
 
@@ -224,6 +392,6 @@ class MainWindow(QtWidgets.QMainWindow):
 def run(db: Path) -> int:
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
     app.setApplicationName("株取引練習アプリ")
-    window = MainWindow(db)
+    window = MainWindow(db, auto_refresh=True)
     window.show()
     return app.exec()

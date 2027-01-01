@@ -14,7 +14,9 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from kabutrainer import chart_data as cd
+from kabutrainer import indicators as ind
 from kabutrainer.data.store import Bar, PriceStore, Symbol
+from kabutrainer.ui.indicator_dialog import IndicatorDialog
 from kabutrainer.ui.main_window import MainWindow
 
 D = dt.date
@@ -35,14 +37,6 @@ def make_bars(n, volume=1000, base=100.0):
 
 
 class TestChartData(unittest.TestCase):
-    def test_moving_average(self):
-        got = cd.moving_average(np.array([1.0, 2, 3, 4, 5]), 3)
-        self.assertTrue(np.isnan(got[:2]).all())
-        np.testing.assert_allclose(got[2:], [2, 3, 4])
-
-    def test_moving_average_with_too_few_bars(self):
-        self.assertTrue(np.isnan(cd.moving_average(np.array([1.0, 2]), 5)).all())
-
     def test_clip_includes_partly_visible_bars_and_stays_inside(self):
         data = cd.ChartData.from_bars(make_bars(10))
         self.assertEqual(data.clip(2.0, 4.0), (2, 5))
@@ -62,7 +56,17 @@ class TestChartData(unittest.TestCase):
         months = cd.date_ticks(dates, 0, 120, 8)
         self.assertEqual(months[0], (23, "2024/2"))
         years = cd.date_ticks(dates, 0, 1000, 5)
-        self.assertEqual([t for _, t in years], ["2025年", "2026年", "2027年"])
+        self.assertEqual([t for _, t in years], ["2025/1", "2026/1", "2027/1"])
+
+    def test_period_bars(self):
+        dates = [b.date for b in make_bars(600)]
+        self.assertEqual(cd.period_bars(dates, "1日"), 1)
+        self.assertEqual(cd.period_bars(dates, "5日"), 5)
+        self.assertEqual(cd.period_bars(dates, "すべて"), 600)
+        self.assertIn(cd.period_bars(dates, "1ヶ月"), range(20, 24))
+        self.assertIn(cd.period_bars(dates, "1年"), range(259, 263))
+        self.assertEqual(cd.period_bars(dates, "年初来"),
+                         sum(d.year == dates[-1].year for d in dates))
 
     def test_search(self):
         symbols = [JT, TOYOTA, USDJPY]
@@ -110,7 +114,7 @@ class TestWindow(unittest.TestCase):
     def test_opens_with_first_symbol_and_recent_bars(self):
         self.assertEqual(self.win.current, JT)
         x0, x1 = self.win.chart.price.viewRange()[0]
-        self.assertAlmostEqual(x1 - x0, 120, delta=1)
+        self.assertAlmostEqual(x1 - x0, 123, delta=1)  # 120本と右の余白
         self.assertGreater(x1, 299)
 
     def test_switching_symbols(self):
@@ -127,6 +131,7 @@ class TestWindow(unittest.TestCase):
         self.assertEqual(len(self.win.chart.data), 300)
         self.assertTrue(self.win.chart.has_volume)
         self.assertFalse(self.win.chart.price.getAxis("bottom").isVisible())
+        self.assertTrue(self.win.chart.panes[-1].plot.getAxis("bottom").isVisible())
 
     def test_y_axis_follows_visible_range(self):
         with PriceStore(self.win.db) as s:
@@ -138,7 +143,7 @@ class TestWindow(unittest.TestCase):
         self.assertGreater(chart.price.viewRange()[1][1], 5000)
 
     def test_wheel_zooms_and_sideways_swipe_pans(self):
-        vp = self.win.chart.graphics.viewport()
+        vp = self.win.chart.panes[0].widget.viewport()
         pos = QtCore.QPointF(300, 200)
         box = self.win.chart.price.getViewBox()
 
@@ -161,6 +166,60 @@ class TestWindow(unittest.TestCase):
         self.win.search.setText("トヨタ")
         self.assertEqual(self.win.current, JT)
         self.assertEqual(self.win.model.items, [TOYOTA])
+
+    def test_every_indicator_can_be_shown_and_is_saved(self):
+        for key in ind.SPECS:
+            self.win.add_indicator(key)
+        self.win.grab()
+        chart = self.win.chart
+        self.assertEqual(len(chart.panes), 6)  # 本体 + 出来高2 + RSI, MACD, ストキャス
+        x = chart.price.viewRange()[0]
+        for pane in chart.panes[1:]:
+            np.testing.assert_allclose(pane.plot.viewRange()[0], x)
+        saved = [i.to_dict() for i in chart.indicators]
+        self.assertEqual([i.to_dict() for i in self.win._load_indicators()], saved)
+        self.pick("usd")
+        self.assertFalse(chart.has_volume)
+        self.win.set_indicators(ind.defaults())
+        self.assertEqual(len(chart.panes), 1)
+
+    def test_period_buttons_keep_panes_aligned(self):
+        self.win.add_indicator("rsi")
+        for name, button in self.win.period_buttons.items():
+            button.click()
+            x0, x1 = self.win.chart.price.viewRange()[0]
+            self.assertGreater(x1, 298, name)
+            np.testing.assert_allclose(self.win.chart.panes[-1].plot.viewRange()[0], (x0, x1))
+        self.win.period_buttons["5日"].click()
+        x0, x1 = self.win.chart.price.viewRange()[0]
+        self.assertAlmostEqual(x1 - x0, 5, delta=0.01)
+
+    def test_manual_y_zoom_stays_until_fit(self):
+        chart = self.win.chart
+        before = chart.price.viewRange()[1]
+        chart.zoom_y(3.0)
+        chart.price.setXRange(0, 60, padding=0)
+        y0, y1 = chart.price.viewRange()[1]
+        self.assertAlmostEqual(y1 - y0, 3 * (before[1] - before[0]))
+        chart.fit()
+        y0, y1 = chart.price.viewRange()[1]
+        self.assertLess(y1 - y0, 2 * (before[1] - before[0]))
+
+    def test_list_shows_quotes(self):
+        row = self.win.model.items.index(TOYOTA)
+        text = [self.win.model.index(row, c).data() for c in range(5)]
+        self.assertEqual(text, ["7203", "トヨタ自動車", "102.0", "+1.0", "+0.99%"])
+
+    def test_indicator_dialog_changes_only_on_ok(self):
+        dialog = IndicatorDialog(self.win.chart.indicators)
+        dialog.remove_current()
+        self.assertEqual(len(dialog.items), len(self.win.chart.indicators) - 1)
+
+    def test_stale_symbol_only_is_refreshed(self):
+        self.assertTrue(self.win.needs_refresh(JT))
+        with PriceStore(self.win.db) as s:
+            s.write_bars("2914.T", [Bar(D(2099, 1, 5), 1, 1, 1, 1, 1)])
+        self.assertFalse(self.win.needs_refresh(JT))
 
     def test_update_reloads_chart_when_finished(self):
         code = ("from kabutrainer.data.store import *; import datetime as dt, sys; "

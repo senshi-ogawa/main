@@ -142,6 +142,16 @@ class PriceStore:
         row = self.conn.execute("SELECT MAX(d) FROM bars WHERE sid=?", (self._sid(symbol),)).fetchone()
         return int_to_date(row[0]) if row and row[0] else None
 
+    def latest_quotes(self) -> dict[str, tuple[float, Optional[float]]]:
+        """銘柄ごとの (最新の終値, その前の終値)。索引を引くだけなので日足が多くても速い。"""
+        out = {}
+        for sid, symbol in self.conn.execute("SELECT id, symbol FROM symbols WHERE active=1").fetchall():
+            rows = self.conn.execute(
+                "SELECT close FROM bars WHERE sid=? ORDER BY d DESC LIMIT 2", (sid,)).fetchall()
+            if rows:
+                out[symbol] = (rows[0][0], rows[1][0] if len(rows) > 1 else None)
+        return out
+
     def latest_date(self) -> Optional[dt.date]:
         """全銘柄の中で一番新しい日付。銘柄ごとに索引を引くので日足が多くても速い。"""
         row = self.conn.execute(
