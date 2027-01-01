@@ -14,6 +14,7 @@ from typing import Dict, List, Optional, Sequence
 import numpy as np
 
 from . import indicators as ind
+from . import stall
 from .chart_data import ChartData
 
 OK, NG = "ルール内", "ルール外"
@@ -39,9 +40,11 @@ OPERANDS = {
     "tenkan": ("一目の転換線", "", 0), "kijun": ("一目の基準線", "", 0),
     "rsi": ("RSI", "日", 14), "macd": ("MACD", "", 0), "signal": ("MACDシグナル", "", 0),
     "stoch_k": ("ストキャス %K", "日", 14), "stoch_d": ("ストキャス %D", "日", 14),
+    "stall_high": ("もみ合いの上限", "", 0), "stall_low": ("もみ合いの下限", "", 0),
     "loss": ("含み損（%）", "", 0), "gain": ("含み益（%）", "", 0),
     "number": ("数値", "値", 70),
 }
+STALL = ("stall_high", "stall_low")  # 停滞していない日は値がなく、条件は成り立たない
 OPS = {"gt": "より大きい", "ge": "以上", "lt": "より小さい", "le": "以下",
        "cross_up": "を上に抜けた", "cross_down": "を下に抜けた"}
 THEMES = ["エントリー", "損切り", "利益確定", "資金管理", "心構え", "その他"]
@@ -258,6 +261,8 @@ class Series:
             return ind.parabolic_sar(d.high, d.low, 0.02, 0.2)
         if key in ("tenkan", "kijun"):
             return ind.ichimoku(d.high, d.low, d.close, 9, 26, 52)[0 if key == "tenkan" else 1]
+        if key in STALL:
+            return stall.levels(d)[1 if key == "stall_high" else 0]
         if key == "rsi":
             return ind.rsi(d.close, p)
         if key in ("macd", "signal"):
@@ -277,14 +282,15 @@ def condition(rule: Rule, series: Series, i: int, qty: int, avg: float) -> Optio
         return float(series.get(key, n)[at])
 
     a, b = value(rule.left, rule.left_n, i), value(rule.right, rule.right_n, i)
+    unknown = False if rule.left in STALL or rule.right in STALL else None
     if not np.isfinite(a) or not np.isfinite(b):
-        return None
+        return unknown
     if rule.op in ("cross_up", "cross_down"):
         if i == 0:
             return None
         a0, b0 = value(rule.left, rule.left_n, i - 1), value(rule.right, rule.right_n, i - 1)
         if not np.isfinite(a0) or not np.isfinite(b0):
-            return None
+            return unknown
         return (a0 <= b0 and a > b) if rule.op == "cross_up" else (a0 >= b0 and a < b)
     return bool({"gt": a > b, "ge": a >= b, "lt": a < b, "le": a <= b}[rule.op])
 

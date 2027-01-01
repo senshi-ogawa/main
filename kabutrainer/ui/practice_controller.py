@@ -19,6 +19,8 @@ from .. import method_text as mt
 from .. import position as ps
 from .. import practice as pr
 from .. import rules as rl
+from .. import stall
+from ..chart_data import ChartData
 from ..data.store import Symbol
 from ..drawings import ShapeBook
 from .balloon import Balloon
@@ -304,6 +306,9 @@ class PracticeController(QtCore.QObject):
                      for n in (5, 25) if len(close) >= n for line in [ind.sma(close, n)[-1]]]
             if facts:
                 note = f"参考：今日の終値は、{'、'.join(facts)}です。"
+            now = stall.describe(stall.current(ChartData.from_bars(bars)), 3 if s.fx else 1)
+            if now:
+                view.advice.insert(0, now)
             chosen = self.book.find_method(s.method)
             if chosen:
                 result = md.review(s, bars, self.costs, chosen, order, self.order_mode, self.rate, history=False)

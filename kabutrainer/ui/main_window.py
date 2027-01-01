@@ -187,6 +187,7 @@ class MainWindow(QtWidgets.QMainWindow):
         r.add_button(page, "自動調整", self.chart.fit)
         r.add_button(page, "選択の色", self._pick_selection_color)
         r.add_button(page, "操作ボタンの表示切り替え", self.toggle_action_box)
+        r.add_button(page, "停滞の線の表示切り替え", lambda: self.set_show_stalls(not self.chart.show_stalls))
         r.add_button(page, "理由メモの表示", practice.cycle_memo_mode)
         r.add_button(page, "ルール適合の表示", practice.cycle_rule_mode)
         r.add_button(page, "練習パネルの表示切り替え",
@@ -239,6 +240,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.draw_pos = self.settings.value("draw_box", QtCore.QPoint(360, 70))
         self.chart.level_pos = float(self.settings.value("level_pos", LEVEL_POS))
         self.chart.level_moved.connect(self._keep_level_pos)
+        self.chart.show_stalls = self.settings.value("show_stalls") != "false"
         self._tab_before_drawing = 3
         box.tool_chosen.connect(chart.set_tool)
         box.style_changed.connect(self.set_shape_style)
@@ -443,6 +445,10 @@ class MainWindow(QtWidgets.QMainWindow):
         box.fit()
         box.raise_()
 
+    def set_show_stalls(self, on: bool) -> None:
+        self.chart.set_show_stalls(on)
+        self.settings.setValue("show_stalls", "true" if on else "false")
+
     def toggle_action_box(self) -> None:
         self.action_box_wanted = not self.action_box_wanted
         self.update_action_box()
@@ -568,7 +574,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 "memo_mode": practice.memo_mode, "rule_mode": practice.rule_mode,
                 "stored_only": self.stored_only.isChecked(),
                 "action_pos": self.action_pos.toTuple(), "draw_pos": self.draw_pos.toTuple(),
-                "level_pos": chart.level_pos,
+                "level_pos": chart.level_pos, "show_stalls": chart.show_stalls,
                 "geometry": encoded(self.saveGeometry()),
                 "layout_version": LAYOUT_VERSION, "layout": encoded(self.saveState(LAYOUT_VERSION))}
 
@@ -606,6 +612,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if "draw_pos" in data:
             self.draw_pos = QtCore.QPoint(*data["draw_pos"])
             self.settings.setValue("draw_box", self.draw_pos)
+        if "show_stalls" in data:
+            self.set_show_stalls(bool(data["show_stalls"]))
         if "level_pos" in data:
             self._keep_level_pos(float(data["level_pos"]))
         if data.get("geometry"):
