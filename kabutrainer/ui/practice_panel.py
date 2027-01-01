@@ -55,7 +55,6 @@ class PracticePanel(QtWidgets.QWidget):
         self.method.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
         self.edit_method = _button("型を編集")
         self.advice = _button("")  # 助言の表示と非表示。文字は show_advice が決める
-        self.show_advice(True)
         pick = QtWidgets.QHBoxLayout()
         pick.addWidget(QtWidgets.QLabel("手法の型"))
         pick.addWidget(self.method, 1)
@@ -68,7 +67,31 @@ class PracticePanel(QtWidgets.QWidget):
         inside.addLayout(pick)
         inside.addWidget(scroll, 1)
         self.tabs.addTab(page, "建玉と助言")
+        self.forecast = QtWidgets.QLabel()
+        self.forecast.setTextFormat(QtCore.Qt.TextFormat.RichText)
+        self.forecast.setWordWrap(True)
+        self.forecast.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop)
+        self.forecast.setContentsMargins(6, 6, 6, 6)
+        self.forecast.setStyleSheet("background:white; color:#222;")
+        around = QtWidgets.QScrollArea()
+        around.setWidgetResizable(True)
+        around.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        around.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        around.setWidget(self.forecast)
+        self.techniques = _button("手法を選ぶ・読み込む")
+        self.advice2 = _button("")
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(self.techniques, 1)
+        row.addWidget(self.advice2)
+        page = QtWidgets.QWidget()
+        inside = QtWidgets.QVBoxLayout(page)
+        inside.setContentsMargins(0, 2, 0, 0)
+        inside.setSpacing(2)
+        inside.addLayout(row)
+        inside.addWidget(around, 1)
+        self.tabs.addTab(page, "節目と予想")
         self.tabs.addTab(self.history, "売買の履歴")
+        self.show_advice(True)
 
         choose = QtWidgets.QHBoxLayout()
         for b in (self.buy, self.sell, self.nothing):
@@ -91,4 +114,5 @@ class PracticePanel(QtWidgets.QWidget):
         layout.addWidget(self.tabs, 1)
 
     def show_advice(self, on: bool) -> None:
-        self.advice.setText("助言を隠す (a)" if on else "助言を出す (a)")
+        for b in (self.advice, self.advice2):
+            b.setText("助言を隠す (a)" if on else "助言を出す (a)")

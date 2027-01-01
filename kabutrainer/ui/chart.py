@@ -39,6 +39,8 @@ SELECTION_COLOR = "#f2c14e"
 SELECTION_ALPHA = 55
 LEVEL_COLOR = "#b06a00"    # 損益がゼロになる株価
 STALL_COLOR = "#00808a"    # 停滞 (もみ合い) の上限と下限
+ADVICE_COLOR = "#3a6ea5"   # 予想の手法の節目とレンジ
+ADVICE_SPACE = 12          # 予想レンジを描くために、右に空ける本数
 STALL_KEEP = 5             # 抜けた後、札を残す日数
 LEVEL_POS = 0.98           # その札の最初の位置。右端の近く
 HINT_COLOR = "#ff0a78"     # 分析で見つけた形
@@ -301,6 +303,10 @@ class ChartView(QtWidgets.QWidget):
         self.level: Optional[float] = None  # 練習で全体の損益がゼロになる株価
         self.level_line: Optional[pg.InfiniteLine] = None
         self.level_pos = LEVEL_POS          # その札の左右の位置 (0〜1)
+        self.advice_lines: list = []        # 予想の手法の節目 (価格, 名前, 重なった数)
+        self.advice_ranges: list = []       # 予想レンジ (下, 上, 何日後)
+        self.advice_items: list = []
+        self.advice_labels: list = []
         self.hidden = False                 # 撮影のとき、日付を伏せる
         self.show_stalls = True             # 停滞の線を出すか
         self.stalls: List[stall.Stall] = []
@@ -366,7 +372,8 @@ class ChartView(QtWidgets.QWidget):
         self.level_line = None
         self.hints = []
         self._drag = self.draft = self._hover = None
-        self.stall_items = []
+        self.stall_items, self.advice_items, self.advice_labels = [], [], []
+        self.panes[0].plot.getViewBox().sigYRangeChanged.connect(lambda *_: self._place_advice())
         self._layer = ShapeLayer(self, self.panes[0].plot.getViewBox())
         self.panes[0].plot.getViewBox().drawing = bool(self.tool)
         self.selection_label = QtWidgets.QLabel(self.panes[0].widget)
@@ -414,11 +421,7 @@ class ChartView(QtWidgets.QWidget):
                         ignoreBounds=True)
         for pane in self.panes:
             pane.date_axis.set_data(self.data)
-        n = len(self.data)
-        right = n - 0.5 + self._right_space()
-        for pane in self.panes:
-            pane.plot.setLimits(xMin=-0.5 - MIN_BARS, xMax=right,
-                                minXRange=1, maxXRange=right + 0.5 + MIN_BARS)
+        right = self._set_limits()
         if width:
             self.price.setXRange(right - width, right, padding=0)
             self._sync_x()
@@ -428,6 +431,7 @@ class ChartView(QtWidgets.QWidget):
         self._draw_notes()
         self.stalls = stall.find(self.data)
         self._draw_stalls()
+        self._draw_advice()
         self._draw_level()
         self._draw_shapes()
         self._show_pin()
@@ -494,6 +498,71 @@ class ChartView(QtWidgets.QWidget):
                             fill=pg.mkBrush(STALL_COLOR if last.broke else "#ffffffd0"), anchor=(1, 0.5))
         label.setPos(last.start - 1, (last.low + last.high) / 2)
         add(label, 4)
+
+    def set_advice(self, lines: list, ranges: list) -> None:
+        """予想の手法の線とレンジを入れ替える。右端を見ているときは、レンジの分だけ右を空ける。"""
+        if (lines, ranges) == (self.advice_lines, self.advice_ranges):
+            return
+        old = self._right_space() if self.data else 0
+        self.advice_lines, self.advice_ranges = lines, ranges
+        if not self.data:
+            return
+        x0, x1 = self.price.viewRange()[0]
+        at_end = x1 >= len(self.data) - 0.5 + old - 0.6
+        right = self._set_limits()
+        if at_end:
+            self.price.setXRange(right - (x1 - x0), right, padding=0)
+            self._sync_x()
+        self._draw_advice()
+        self._fit_y()
+
+    def _draw_advice(self) -> None:
+        for item in self.advice_items:
+            self.price.removeItem(item)
+        self.advice_items, self.advice_labels = [], []
+        if self.data is None:
+            return
+
+        def add(item, z: float) -> None:
+            item.setZValue(z)
+            self.price.addItem(item, ignoreBounds=True)
+            self.advice_items.append(item)
+
+        for price, name, count in self.advice_lines:
+            line = pg.InfiniteLine(price, angle=0, pen=pg.mkPen(
+                ADVICE_COLOR, width=2 if count > 1 else 1, style=QtCore.Qt.PenStyle.DashLine))
+            add(line, 1)
+            label = pg.TextItem(f"{price:,.{self.decimals}f} {name if len(name) <= 24 else name[:23] + '…'}",
+                                color=ADVICE_COLOR, fill=pg.mkBrush("#ffffffd0"), anchor=(0, 0.5))
+            add(label, 3)
+            self.advice_labels.append((price, count, label))
+        n, step = len(self.data), (ADVICE_SPACE - 2) / max(1, len(self.advice_ranges))
+        tint = QtGui.QColor(ADVICE_COLOR)
+        tint.setAlpha(70)
+        for k, (low, high, days) in enumerate(self.advice_ranges):
+            x = n + 0.5 + step * (k + 0.5)
+            add(pg.BarGraphItem(x=[x], width=min(step * 0.7, 2.0), y0=[low], y1=[high],
+                                brush=pg.mkBrush(tint), pen=pg.mkPen(ADVICE_COLOR)), 1)
+            label = pg.TextItem(f"{days}日後", color=ADVICE_COLOR, anchor=(0.5, 1))
+            label.setPos(x, high)
+            add(label, 3)
+        self._place_advice()
+
+    def _place_advice(self) -> None:
+        """節目の札を左端にそろえ、重なるものは隠す。今の終値に近い線と、手法が重なる線を先に置く。"""
+        if not self.advice_labels or not self.data:
+            return
+        x0, _x1 = self.price.viewRange()[0]
+        y0, y1 = self.price.viewRange()[1]
+        height = self.price.getViewBox().height() or 1
+        now, used = float(self.data.close[-1]), []
+        for price, _count, label in sorted(self.advice_labels, key=lambda a: (-a[1], abs(a[0] - now))):
+            y = (price - y0) / ((y1 - y0) or 1) * height
+            free = 8 <= y <= height - 8 and all(abs(y - other) >= 19 for other in used)
+            label.setVisible(free)
+            if free:
+                used.append(y)
+                label.setPos(x0, price)
 
     def set_level(self, price: Optional[float]) -> None:
         self.level = price
@@ -578,7 +647,15 @@ class ChartView(QtWidgets.QWidget):
     def _right_space(self) -> int:
         """最新の足より先まで伸びる線 (一目均衡表の先行スパン) が入るように空ける。"""
         ahead = [len(y) - len(self.data) for values in self.values for y in values]
-        return max([RIGHT_SPACE, *ahead])
+        return max([ADVICE_SPACE if self.advice_ranges else RIGHT_SPACE, *ahead])
+
+    def _set_limits(self) -> float:
+        """横に動かせる範囲を決める。右端の位置を返す。"""
+        right = len(self.data) - 0.5 + self._right_space()
+        for pane in self.panes:
+            pane.plot.setLimits(xMin=-0.5 - MIN_BARS, xMax=right,
+                                minXRange=1, maxXRange=right + 0.5 + MIN_BARS)
+        return right
 
     # --- 表示する範囲 ---
 
@@ -1037,6 +1114,7 @@ class ChartView(QtWidgets.QWidget):
             return
         self._sync_x(box)
         self._fit_y()
+        self._place_advice()
         self._place_selection_label()
         if self.pinned is not None:  # 縦の線が画面から出入りすると、数値を出す足が変わる
             self._refresh_info()
@@ -1064,6 +1142,10 @@ class ChartView(QtWidgets.QWidget):
             if r:
                 if lines:
                     r = min(r[0], lines[0]), max(r[1], lines[1])
+                if self.advice_ranges and x1 > len(self.data):  # 右に描いたレンジが切れないようにする
+                    pad = (r[1] - r[0]) * 0.05
+                    r = (min(r[0], *(a[0] - pad for a in self.advice_ranges)),
+                         max(r[1], *(a[1] + pad for a in self.advice_ranges)))
                 self.price.setYRange(*r, padding=0)
         for pane in self.panes[1:]:
             key = pane.indicator.key

@@ -115,7 +115,7 @@ class TestWindow(unittest.TestCase):
     def test_opens_with_first_symbol_and_recent_bars(self):
         self.assertEqual(self.win.current, JT)
         x0, x1 = self.win.chart.price.viewRange()[0]
-        self.assertAlmostEqual(x1 - x0, 123, delta=1)  # 120本と右の余白
+        self.assertAlmostEqual(x1 - x0, 132, delta=1)  # 120本と、予想レンジを描く右の余白
         self.assertGreater(x1, 299)
 
     def test_switching_symbols(self):

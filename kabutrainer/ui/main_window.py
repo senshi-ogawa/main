@@ -201,6 +201,7 @@ class MainWindow(QtWidgets.QMainWindow):
                      lambda: self.dock.setVisible(not self.dock.isVisible()))
         r.add_button(page, "配置を初期状態に戻す", self.reset_layout)
         page = r.add_page("ノート")
+        r.add_button(page, "予想の手法", practice.edit_techniques)
         r.add_button(page, "手法の型", practice.edit_methods)
         r.add_button(page, "手法の文章（AI用）", practice.show_method_text)
         r.add_button(page, "撮影してAIに聞く", self.ask_ai)
@@ -779,8 +780,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.chart.level = self.practice.break_even(symbol)
         self.title.setText("  ".join(
             t for t in (symbol.code, symbol.name, symbol.market, symbol.sector) if t))
+        decimals = price_decimals(symbol, float(data.close[-1])) if data else 1
+        self.chart.advice_lines, self.chart.advice_ranges = self.practice.forecast(data, decimals)
         if data:
-            self.chart.set_data(data, price_decimals(symbol, float(data.close[-1])), keep_width)
+            self.chart.set_data(data, decimals, keep_width)
         else:
             self.chart.set_data(None)
         if self.process is None:
