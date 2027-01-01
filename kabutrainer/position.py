@@ -152,8 +152,11 @@ def preview(session: Session, order: int, mode: str, lots: Optional[list], price
 
 
 def to_html(session: Session, view: View, after: Optional[View] = None, note: str = "",
-            method: str = "") -> str:
-    """練習パネルに出す文章。after は入力中の注文が約定した場合、method は手法の型の合図。"""
+            method: str = "", advise: bool = True) -> str:
+    """練習パネルに出す文章。after は入力中の注文が約定した場合、method は手法の型の合図。
+
+    advise が False なら、段階と助言を出さず、建玉の数字だけにする。
+    """
     u = "通貨" if session.fx else "株"
 
     def side(qty: int, avg: float) -> str:
@@ -178,12 +181,12 @@ def to_html(session: Session, view: View, after: Optional[View] = None, note: st
     table = "<table cellspacing='0' cellpadding='1'>" + "".join(
         f"<tr><td style='color:#555; padding-right:10px;'>{k}</td><td>{v}</td></tr>" for k, v in rows) + "</table>"
     html = (f"<p style='margin:0 0 4px 0; font-size:11px;'>{steps}</p>"
-            f"<p style='margin:0 0 2px 0; font-size:15px;'><b>{view.title}</b></p>")
+            f"<p style='margin:0 0 2px 0; font-size:15px;'><b>{view.title}</b></p>") if advise else ""
     if after is not None:
         html += ("<p style='margin:0 0 3px 0; color:#8a5a00;'><b>この注文が今日の終値で約定すると</b><br>"
                  f"差し引き {net(view)} → {net(after)}、損益ゼロの株価 {level(view)} → {level(after)}</p>")
     html += method
-    html += "".join(f"<p style='margin:0 0 3px 0;'>・{line}</p>" for line in view.advice) + table
+    html += "".join(f"<p style='margin:0 0 3px 0;'>・{line}</p>" for line in view.advice if advise) + table
     if note:
         html += f"<p style='margin:4px 0 0 0; color:#555;'>{note}</p>"
     return html

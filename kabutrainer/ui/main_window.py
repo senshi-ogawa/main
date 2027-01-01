@@ -192,6 +192,7 @@ class MainWindow(QtWidgets.QMainWindow):
         r.add_button(page, "選択の色", self._pick_selection_color)
         r.add_button(page, "操作ボタンの表示切り替え", self.toggle_action_box)
         r.add_button(page, "停滞の線の表示切り替え", lambda: self.set_show_stalls(not self.chart.show_stalls))
+        r.add_button(page, "助言の表示切り替え", practice.toggle_advice)
         r.add_button(page, "理由メモの表示", practice.cycle_memo_mode)
         r.add_button(page, "ルール適合の表示", practice.cycle_rule_mode)
         r.add_button(page, "練習パネルの表示切り替え",
@@ -605,7 +606,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 "memo_mode": practice.memo_mode, "rule_mode": practice.rule_mode,
                 "stored_only": self.stored_only.isChecked(),
                 "action_pos": self.action_pos.toTuple(), "draw_pos": self.draw_pos.toTuple(),
-                "level_pos": chart.level_pos, "show_stalls": chart.show_stalls,
+                "level_pos": chart.level_pos, "show_stalls": chart.show_stalls, "show_advice": practice.show_advice,
                 "geometry": encoded(self.saveGeometry()),
                 "layout_version": LAYOUT_VERSION, "layout": encoded(self.saveState(LAYOUT_VERSION))}
 
@@ -645,6 +646,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.settings.setValue("draw_box", self.draw_pos)
         if "show_stalls" in data:
             self.set_show_stalls(bool(data["show_stalls"]))
+        if "show_advice" in data:
+            self.practice.set_show_advice(bool(data["show_advice"]))
         if "level_pos" in data:
             self._keep_level_pos(float(data["level_pos"]))
         if data.get("geometry"):
