@@ -16,6 +16,7 @@ from ..data.fetch import JST
 from ..data.store import PriceStore, Symbol
 from .chart import ChartView
 from .help_text import HELP
+from .action_box import ActionBox
 from .indicator_dialog import IndicatorDialog
 from .practice_controller import PracticeController
 from .ribbon import Ribbon
@@ -54,6 +55,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.chart = ChartView()
         self.chart.indicators = self._load_indicators()
         self.practice = PracticeController(self)
+        self._build_action_box()
         self._build_top()
         self._build_center()
         self._build_symbol_dock()
@@ -135,6 +137,8 @@ class MainWindow(QtWidgets.QMainWindow):
         r.add_button(page, "拡大", lambda: self.chart.zoom_x(0.7))
         r.add_button(page, "縮小", lambda: self.chart.zoom_x(1 / 0.7))
         r.add_button(page, "自動調整", self.chart.fit)
+        r.add_button(page, "選択の色", self._pick_selection_color)
+        r.add_button(page, "操作ボタンの表示切り替え", self.toggle_action_box)
         r.add_button(page, "理由メモの表示", practice.cycle_memo_mode)
         r.add_button(page, "ルール適合の表示", practice.cycle_rule_mode)
         r.add_button(page, "練習パネルの表示切り替え",
@@ -181,6 +185,73 @@ class MainWindow(QtWidgets.QMainWindow):
         layout.addWidget(self.chart, 1)
         layout.addLayout(periods)
         self.setCentralWidget(main)
+
+    # --- チャートの上の操作ボタンと右クリックメニュー ---
+
+    def resizeEvent(self, ev) -> None:
+        super().resizeEvent(ev)
+        if hasattr(self, "action_box"):
+            QtCore.QTimer.singleShot(0, self.action_box,
+                                     lambda: self.action_box.place(self.action_pos.x(), self.action_pos.y()))
+
+    def _build_action_box(self) -> None:
+        settings = QtCore.QSettings(str(self.db.parent / "window.ini"), QtCore.QSettings.Format.IniFormat)
+        box = self.action_box = ActionBox(self.chart)
+        box.hide()
+        self.action_box_wanted = True
+        self.action_pos = settings.value("actions", QtCore.QPoint(12, 70))
+        practice = self.practice
+        box.buttons["next"].clicked.connect(practice.next_day)
+        box.buttons["back"].clicked.connect(practice.previous_day)
+        box.buttons["buy"].clicked.connect(lambda: practice.add_order(1))
+        box.buttons["sell"].clicked.connect(practice.ask_sell)
+        box.cancel.clicked.connect(practice.clear_order)
+        box.moved.connect(self._keep_action_pos)
+        self.chart.menu_asked.connect(lambda i, pos: self.chart_menu(i).exec(pos))
+        color = settings.value("selection_color")
+        if color and QtGui.QColor(color).isValid():
+            self.chart.selection_color = color
+
+    def _keep_action_pos(self) -> None:
+        self.action_pos = self.action_box.pos()
+        QtCore.QSettings(str(self.db.parent / "window.ini"),
+                         QtCore.QSettings.Format.IniFormat).setValue("actions", self.action_pos)
+
+    def update_action_box(self) -> None:
+        box = self.action_box
+        box.setVisible(self.practice.active and self.action_box_wanted)
+        box.adjustSize()
+        box.place(self.action_pos.x(), self.action_pos.y())
+        box.raise_()
+
+    def toggle_action_box(self) -> None:
+        self.action_box_wanted = not self.action_box_wanted
+        self.update_action_box()
+
+    def chart_menu(self, index: int) -> QtWidgets.QMenu:
+        """ローソク足を右クリックしたときのメニュー。"""
+        date = self.chart.data.dates[index]
+        practice = self.practice
+        menu = QtWidgets.QMenu(self)
+        menu.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose)
+        title = menu.addAction(f"{date.year}年{date.month}月{date.day}日（{'月火水木金土日'[date.weekday()]}）")
+        title.setEnabled(False)
+        menu.addSeparator()
+        menu.addAction("ここを練習開始日とする", lambda: practice.start_at(date))
+        menu.addAction("架空資金の入金…", practice.ask_funds)
+        menu.addAction("取引終了", practice.ask_end).setEnabled(practice.active)
+        return menu
+
+    def _pick_selection_color(self) -> None:
+        color = QtWidgets.QColorDialog.getColor(
+            QtGui.QColor(self.chart.selection_color), self, "選択の色")
+        if color.isValid():
+            self.set_selection_color(color.name())
+
+    def set_selection_color(self, color: str) -> None:
+        self.chart.set_selection_color(color)
+        QtCore.QSettings(str(self.db.parent / "window.ini"),
+                         QtCore.QSettings.Format.IniFormat).setValue("selection_color", color)
 
     def _build_symbol_dock(self) -> None:
         self.search = QtWidgets.QLineEdit()
@@ -282,6 +353,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._select_row(self.model.items.index(self.current))
         self.date_button.setText("この日まで進む" if self.practice.active else "取引を始める")
         self.practice.refresh()
+        self.update_action_box()
         if not self.symbols:
             self.title.setText("まだ株価データがありません。「ファイル」タブの「株価データの更新」を押してください。")
 

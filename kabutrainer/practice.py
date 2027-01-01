@@ -74,6 +74,7 @@ class Day:
     rate: float = 1.0       # 約定日の、価格の通貨から円への換算
     fee: float = 0.0
     rejected: str = ""      # 約定しなかった理由
+    lots: List[list] = field(default_factory=list)  # 決済する建玉の指定 [建てた日, 数量]
 
     @property
     def action(self) -> str:
@@ -86,6 +87,7 @@ class Account:
     qty: int = 0            # 為替の売り建ては負
     avg: float = 0.0        # 取得価格（円換算前）
     avg_rate: float = 1.0
+    lots: List[list] = field(default_factory=list)  # [建てた日, 数量(売り建ては負), 価格, 換算]
     realized: float = 0.0   # 手数料・税金を引く前の実現損益
     fees: float = 0.0
     tax: float = 0.0
@@ -118,6 +120,7 @@ class Session:
     ended: str = ""         # 取引終了日
     final_price: float = 0.0
     final_rate: float = 1.0
+    undone: int = 0         # 「1日戻る」を使った回数
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     version: int = FORMAT_VERSION
 
@@ -155,8 +158,9 @@ class Session:
             raise ValueError(f"数量は{self.unit:,}の倍数にしてください。")
 
     def advance(self, bars: Sequence[Bar], order: int, memo: str, costs: Costs,
-                rate: Callable[[dt.date, bool], float] = lambda d, opening: 1.0) -> Day:
-        """翌日へ進む。bars は銘柄の全部の日足。翌日がなければ ValueError。"""
+                rate: Callable[[dt.date, bool], float] = lambda d, opening: 1.0,
+                lots: Optional[List[list]] = None) -> Day:
+        """翌日へ進む。lots は売るときに指定する建玉で、省略すると古い順。bars は銘柄の全部の日足。翌日がなければ ValueError。"""
         if self.ended:
             raise ValueError("この取引は終了しています。")
         self.check_order(order)
@@ -165,6 +169,9 @@ class Session:
         if nxt is None:
             raise ValueError("これより先の株価データがありません。「取引を終了」してください。")
         day = Day(self.current, order, memo.strip())
+        if order and lots:
+            self._check_lots(order, lots, costs)
+            day.lots = [[date, int(qty)] for date, qty in lots if qty]
         if order:
             day.fill_date = nxt.date.isoformat()
             half = costs.half_spread(self.symbol) if self.fx else 0.0
@@ -175,6 +182,29 @@ class Session:
             day.rejected = self._reject_reason(day, costs)
         self.days.append(day)
         self.current = nxt.date.isoformat()
+        return day
+
+    def _check_lots(self, order: int, lots: List[list], costs: Costs) -> None:
+        held = {date: qty for date, qty, _price, _rate in self.account(costs, self.current).lots}
+        for date, qty in lots:
+            if qty % self.unit or qty < 0:
+                raise ValueError(f"数量は{self.unit:,}の倍数にしてください。")
+            if qty and (held.get(date, 0) * order >= 0 or qty > abs(held[date])):
+                raise ValueError("指定した分の保有が足りません。")
+        if sum(qty for _date, qty in lots) != abs(order):
+            raise ValueError("指定した数量の合計が、注文の数量と違います。")
+
+    def back(self) -> Day:
+        """1日戻る。直前の日の判断と約定を取り消す。"""
+        if self.ended:
+            raise ValueError("この取引は終了しています。")
+        if not self.days:
+            raise ValueError("取引開始日より前には戻れません。")
+        day = self.days.pop()
+        self.current = day.date
+        for deposit in self.deposits:  # 戻る前に入れたお金は残す
+            deposit[0] = min(deposit[0], self.current)
+        self.undone += 1
         return day
 
     def _reject_reason(self, day: Day, costs: Costs) -> str:
@@ -215,31 +245,38 @@ class Session:
 
 def _apply(a: Account, day: Day, fx: bool, costs: Costs) -> None:
     order, price, rate = day.order, day.price, day.rate
-    closing = 0
-    if a.qty and (a.qty > 0) != (order > 0):  # 反対売買は、その分を決済する
-        closing = min(abs(order), abs(a.qty))
-        sign = 1 if a.qty > 0 else -1
+    left = abs(order)
+    closed = False
+    # 反対売買は、指定された建玉から (残りは古い順に) 決済する
+    opposite = [lot for lot in a.lots if (lot[1] > 0) != (order > 0)]
+    chosen = dict(day.lots)
+    picks = [(lot, chosen[lot[0]]) for lot in opposite if lot[0] in chosen]
+    for lot, wanted in picks + [(lot, left) for lot in opposite]:
+        qty = min(left, wanted, abs(lot[1]))
+        if not qty:
+            continue
+        sign = 1 if lot[1] > 0 else -1
         if fx:
-            gain = sign * closing * (price - a.avg) * rate
+            gain = sign * qty * (price - lot[2]) * rate
             a.cash += gain
         else:
-            gain = closing * (price * rate - a.avg * a.avg_rate)
+            gain = qty * (price * rate - lot[2] * lot[3])
         a.realized += gain
+        lot[1] -= sign * qty
+        left -= qty
+        closed = True
+    a.lots = [lot for lot in a.lots if lot[1]]
+    if left:
+        a.lots.append([day.fill_date, left if order > 0 else -left, price, rate])
     if not fx:
         a.cash -= order * price * rate
     a.cash -= day.fee
     a.fees += day.fee
-    opening = abs(order) - closing
-    after = a.qty + order
-    if opening:
-        held = abs(a.qty) - closing
-        a.avg_rate = (a.avg * a.avg_rate * held + price * rate * opening) / (
-            a.avg * held + price * opening)
-        a.avg = (a.avg * held + price * opening) / (held + opening)
-    elif not after:
-        a.avg, a.avg_rate = 0.0, 1.0
-    a.qty = after
-    if costs.tax and closing:  # 取引の中の利益と損失は通算する
+    a.qty = sum(lot[1] for lot in a.lots)
+    cost = sum(lot[1] * lot[2] for lot in a.lots)
+    a.avg = cost / a.qty if a.qty else 0.0
+    a.avg_rate = sum(lot[1] * lot[2] * lot[3] for lot in a.lots) / cost if cost else 1.0
+    if costs.tax and closed:  # 取引の中の利益と損失は通算する
         due = max(0.0, (a.realized - a.fees) * costs.tax_rate / 100)
         a.cash -= due - a.tax
         a.tax = due
@@ -320,7 +357,8 @@ def export_text(session: Session, bars: Sequence[Bar], costs: Costs,
         f"取引開始日: {session.start}",
         f"取引終了日: {session.ended or f'（練習中。{session.current} まで）'}",
         "入金: " + "、".join(f"{d} に {v:,.0f}円" for d, v in session.deposits),
-        "約定は、判断した日の翌日の始値です。", "",
+        "約定は、判断した日の翌日の始値です。",
+        f"「1日戻る」を使った回数: {session.undone}", "",
     ]
     book = book or Rulebook()
     judged = judge(session, [b for b in bars if b.date.isoformat() <= end], costs, book, rate=rate_of)
@@ -336,6 +374,8 @@ def export_text(session: Session, bars: Sequence[Bar], costs: Costs,
         if d.order:
             text += f" {abs(d.order):,} → {d.fill_date} に {d.price:,.5g}で約定" if not d.rejected \
                 else f" {abs(d.order):,} → 約定せず（{d.rejected}）"
+        if d.lots:
+            text += " ／決済した建玉: " + "、".join(f"{date}分 {qty:,}" for date, qty in d.lots)
         if d.memo:
             text += f" ／理由: {d.memo}"
         if d.date in judged:
