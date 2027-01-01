@@ -480,6 +480,7 @@ class PracticeController(QtCore.QObject):
             p.order_label.clear()
             p.position.setText("練習を始めると、買いと売りの建玉の状態と助言がここに出ます。")
             self.window.show_account("―", "―", "―")
+            self.window.action_box.show_total(0)
             self.window.action_box.show_gain(None)
             self.window.action_box.show_holdings()
             self.window.chart.set_level(None)
@@ -497,6 +498,7 @@ class PracticeController(QtCore.QObject):
                                  f"{a.equity(price, rate, s.fx):,.0f}円")
         cost = sum(abs(qty) * price * lot_rate for _date, qty, price, lot_rate in a.lots)
         gain = a.unrealized(price, rate, s.fx)
+        self.window.action_box.show_total(profit, profit / a.deposited if a.deposited else 0.0)
         self.window.action_box.show_gain(gain if a.lots else None, gain / cost if cost else 0.0)
         self.window.action_box.show_holdings()
         if self.window.current is not None:

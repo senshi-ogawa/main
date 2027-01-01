@@ -198,6 +198,32 @@ class TestOperations(TestPracticeScreen):
         practice.previous_day()
         check(10)
 
+    def test_box_shows_total_profit_above_the_open_profit(self):
+        self.start()
+        practice, box = self.win.practice, self.win.action_box
+        self.assertIn("全体の損益", box.total.text())
+        self.assertIn(">0円<", box.total.text())
+        practice.set_order(1, 200, "open")
+        practice.next_day()
+        practice.next_day()
+        practice.set_order(-1, 100, "close")
+        practice.next_day()
+        a = practice.session.account(practice.costs)
+        price, rate = practice.latest_price()
+        total = a.realized + a.unrealized(price, rate)
+        self.assertNotEqual(round(total), round(a.unrealized(price, rate)))       # 確定した分も入る
+        self.assertIn(f">{total:+,.0f}円<", box.total.text())
+        self.assertIn("font-size:32px", box.total.text())                         # 含み損益と同じ大きさ
+        self.assertIn("font-size:32px", box.gain.text())
+        self.assertLess(box.total.geometry().bottom(), box.gain.geometry().top() + 1)
+        practice.close_all(1)
+        practice.next_day()
+        self.assertIn("保有なし", box.gain.text())                                 # 建玉がなくても残る
+        realized = practice.session.account(practice.costs).realized
+        self.assertIn(f">{realized:+,.0f}円<", box.total.text())
+        box.open("buy")
+        self.assertTrue(box.total.isVisible())
+
     def test_action_box_buys_and_sells_a_held_lot(self):
         self.start()
         practice, box = self.win.practice, self.win.action_box
