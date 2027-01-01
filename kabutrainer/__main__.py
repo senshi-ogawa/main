@@ -4,6 +4,7 @@
     python -m kabutrainer update            銘柄一覧と株価を最新にする
     python -m kabutrainer update --limit 20 最初の20銘柄だけ試す
     python -m kabutrainer update --symbols 7203.T,USDJPY=X
+    python -m kabutrainer stats             「分析」の手法の過去の成績を集計する
     python -m kabutrainer status            保存済みデータの状況を表示する
 """
 from __future__ import annotations
@@ -68,6 +69,21 @@ def cmd_update(args: argparse.Namespace) -> int:
         return 1 if r.aborted else 0
 
 
+def cmd_stats(args: argparse.Namespace) -> int:
+    from . import pattern_stats as ps
+
+    db = Path(args.db) if args.db else paths.prices_db_path()
+    out = Path(args.out) if args.out else db.parent / ps.FILE_NAME
+    try:
+        data = ps.build(db, _print, args.per_symbol, args.limit)
+    except ValueError as e:
+        _print(str(e))
+        return 1
+    ps.save(data, out)
+    _print(f"{data['samples']:,}か所から{len(data['patterns'])}種類の成績を集計しました。")
+    return 0
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     db = Path(args.db) if args.db else paths.prices_db_path()
     if not db.exists():
@@ -99,6 +115,12 @@ def main(argv: list[str] | None = None) -> int:
     u.add_argument("--symbols", help="更新する銘柄をカンマ区切りで指定（例: 7203.T,USDJPY=X）")
     u.add_argument("--skip-list", action="store_true", help="銘柄一覧の取得を省く")
     u.set_defaults(func=cmd_update)
+
+    t = sub.add_parser("stats", help="「分析」の手法の過去の成績を集計する")
+    t.add_argument("--per-symbol", type=int, default=40, help="1銘柄から選ぶ範囲の数")
+    t.add_argument("--limit", type=int, help="先頭からこの数の銘柄だけ使う（お試し用）")
+    t.add_argument("--out", help="保存先（省略時は株価データと同じフォルダ）")
+    t.set_defaults(func=cmd_stats)
 
     st = sub.add_parser("status", help="保存済みデータの状況を表示する")
     st.set_defaults(func=cmd_status)

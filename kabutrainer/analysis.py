@@ -13,6 +13,7 @@ import numpy as np
 from . import indicators as ind
 from .chart_data import ChartData
 
+ANALYSIS_VERSION = 1   # 判定の式や基準を変えたら上げる (過去の成績の集計をやり直す目印)
 UP, DOWN, FLAT = 1, -1, 0
 FORM, TREND, AVERAGE, OSCILLATOR, CANDLE, LEVEL = (
     "チャートの形", "流れ", "移動平均・一目均衡表", "オシレーター・バンド", "ローソク足", "価格帯・出来高")
@@ -542,11 +543,12 @@ def summary(result: Result) -> str:
     return text + "。"
 
 
-def as_text(result: Result, title: str, dates: Sequence) -> str:
+def as_text(result: Result, title: str, dates: Sequence, stats=None) -> str:
     """メモやAIに貼り付けるための文章。"""
     lines = [f"{title}　{dates[result.first]} 〜 {dates[result.last]}（{result.last - result.first + 1}本）の分析",
              summary(result)]
     for f in result.findings:
         arrow = {UP: "上向き", DOWN: "下向き", FLAT: "中立"}[f.direction]
-        lines.append(f"- [{f.category}] {f.name}（{f.grade} {f.score}%、{arrow}）：{f.reading} 確認点：{f.check}")
-    return "\n".join(lines + result.notes + [NOTE]) + "\n"
+        lines.append(f"- [{f.category}] {f.name}（{f.grade} {f.score}%、{arrow}）：{f.reading} 確認点：{f.check}"
+                     + (f" {stats.sentence(f)}" if stats else ""))
+    return "\n".join(lines + result.notes + ([stats.note] if stats else []) + [NOTE]) + "\n"

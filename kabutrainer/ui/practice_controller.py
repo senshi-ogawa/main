@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+from dataclasses import asdict
 from pathlib import Path
 from typing import List, Optional
 
@@ -14,6 +15,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from .. import practice as pr
 from .. import rules as rl
 from ..data.store import Symbol
+from ..drawings import ShapeBook
 from .costs_dialog import CostsDialog
 from .notes_dialog import NotesDialog
 from .practice_panel import PracticePanel
@@ -50,10 +52,16 @@ class PracticeController(QtCore.QObject):
         p.end.clicked.connect(self.ask_end)
         p.memo.returnPressed.connect(self.window.chart.setFocus)
         for keys, action in (("B", lambda: self.add_order(1)), ("S", lambda: self.add_order(-1)),
-                             ("Esc", self.clear_order), ("M", self.open_memo),
+                             ("Esc", self._escape), ("M", self.open_memo),
                              ("Right", self.next_day)):
             shortcut = QtGui.QShortcut(QtGui.QKeySequence(keys), window)
             shortcut.activated.connect(action)
+
+    def _escape(self) -> None:
+        if self.window.chart.tool:
+            self.window.chart.set_tool("")  # 描くのをやめる
+        else:
+            self.clear_order()
 
     # --- 練習日 ---
 
@@ -502,7 +510,9 @@ class PracticeController(QtCore.QObject):
         path = self._save_path("取引_すべて.json", "記録ファイル (*.json)")
         if path:
             data = {"sessions": [s.to_dict() for s in self.files.load_all()],
-                    "rulebook": self.book.to_dict()}
+                    "rulebook": self.book.to_dict(),
+                    "drawings": self.window.shape_book.to_dict(),
+                    "settings": {**self.window.settings_dict(), "costs": asdict(self.costs)}}
             path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
 
     def export_for_ai(self) -> None:
@@ -526,6 +536,7 @@ class PracticeController(QtCore.QObject):
         sessions = [pr.Session.from_dict({k: v for k, v in d.items() if k != "rulebook"})
                     for d in items]
         book = rl.Rulebook.from_dict(data["rulebook"]) if "rulebook" in data else None
+        drawings = ShapeBook.parse(data["drawings"]) if "drawings" in data else {}
         count = 0
         for s in sessions:
             if not self.files.exists(s.id) or overwrite(s):
@@ -534,7 +545,20 @@ class PracticeController(QtCore.QObject):
         if book:
             self.book.merge(book)
             self.save_book()
+        if drawings:
+            self.window.shape_book.merge(drawings)
         return count
+
+    def import_settings(self, path: Path) -> bool:
+        """「すべて書き出し」のファイルから、指標・手数料・画面配置を取り込む。"""
+        data = json.loads(path.read_text(encoding="utf-8")).get("settings")
+        if not data or not self._confirm("指標・手数料・画面配置の設定も、このファイルの内容に置き換えますか？"):
+            return False
+        costs = pr.Costs(**data["costs"])
+        self.window.apply_settings(data)
+        self.costs = costs
+        pr.save_costs(self.costs_file, costs)
+        return True
 
     def ask_import(self) -> None:
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
@@ -544,9 +568,11 @@ class PracticeController(QtCore.QObject):
         try:
             count = self.import_records(Path(path), lambda s: self._confirm(
                 f"{s.code} {s.start} からの取引はすでにあります。上書きしますか？"))
+            self.import_settings(Path(path))
         except (OSError, ValueError, TypeError, KeyError) as e:
             self.warn(f"読み込めませんでした: {e}")
             return
         if self.session is not None:
             self._open(next((s for s in self.files.load_all() if s.id == self.session.id), None))
+        self.window.reload(keep_width=True)
         self.window.status.setText(f"{count}件の取引を読み込みました。「取引の一覧」から開けます。")

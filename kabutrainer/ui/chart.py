@@ -2,6 +2,7 @@
 
 ホイールで拡大縮小、トラックパッドの横スワイプか Shift + ドラッグで期間を移動する。
 左ドラッグは期間の選択 (網がけと本数の表示)、右クリックはメニュー。
+描画の道具を選んでいる間の左ドラッグは図形を描き、選んだ図形の上では図形を動かす。
 縦軸は見えている範囲に自動で合わせる。右の価格の目盛りをドラッグかホイールすると手動になる。
 サブ枠 (出来高・RSI など) は横軸を共有し、境界をドラッグして高さを変えられる。
 """
@@ -13,6 +14,7 @@ import numpy as np
 import pyqtgraph as pg
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from .. import drawings as dr
 from .. import indicators as ind
 from ..chart_data import ChartData, date_ticks, format_price, period_bars, value_range
 
@@ -27,6 +29,7 @@ RIGHT_SPACE = 3          # 最新の足の右に空ける本数
 SELECTION_COLOR = "#f2c14e"
 SELECTION_ALPHA = 55
 HINT_COLOR = "#b000c8"
+GRAB = 7                 # 図形の線からこの画素数以内なら選べる
 AXIS_WIDTH = 76
 BODY = 0.35              # 足の幅の半分
 
@@ -80,15 +83,16 @@ class ValueAxis(pg.AxisItem):
 class TimeViewBox(pg.ViewBox):
     """縦の動きで拡大縮小、トラックパッドの横の動きで期間を移動する。"""
 
-    swept = QtCore.Signal(float, float)          # 左ドラッグした範囲 (始点, 終点の x)
-    clicked = QtCore.Signal()                    # 左クリック
+    swept = QtCore.Signal(object, object, bool, bool)  # 左ドラッグ (始点, 今の点, 始めか, 終わりか)
+    clicked = QtCore.Signal(object)              # 左クリックした点
     menu_asked = QtCore.Signal(float, object)    # 右クリック (x, 画面上の位置)
 
     def mouseDragEvent(self, ev, axis=None) -> None:
         shift = ev.modifiers() & QtCore.Qt.KeyboardModifier.ShiftModifier
         if axis is None and ev.button() == QtCore.Qt.MouseButton.LeftButton and not shift:
             ev.accept()  # チャートは動かさず、範囲だけ選ぶ
-            self.swept.emit(self.mapToView(ev.buttonDownPos()).x(), self.mapToView(ev.pos()).x())
+            self.swept.emit(self.mapToView(ev.buttonDownPos()), self.mapToView(ev.pos()),
+                            ev.isStart(), ev.isFinish())
         else:
             super().mouseDragEvent(ev, axis)
 
@@ -99,7 +103,7 @@ class TimeViewBox(pg.ViewBox):
             self.menu_asked.emit(self.mapToView(ev.pos()).x(), QtCore.QPoint(int(pos.x()), int(pos.y())))
         elif ev.button() == QtCore.Qt.MouseButton.LeftButton:
             ev.accept()
-            self.clicked.emit()
+            self.clicked.emit(self.mapToView(ev.pos()))
 
     def wheelEvent(self, ev, axis=None) -> None:
         if ev.orientation() == QtCore.Qt.Orientation.Horizontal:
@@ -218,6 +222,8 @@ class Pane:
 
 class ChartView(QtWidgets.QWidget):
     menu_asked = QtCore.Signal(int, object)  # 右クリックした足の番号, 画面上の位置
+    shapes_changed = QtCore.Signal()         # 図形を描いた・動かした・消した
+    tool_changed = QtCore.Signal(str)        # 描画の道具 ("" は選択)
 
     def __init__(self, parent: Optional[QtWidgets.QWidget] = None) -> None:
         super().__init__(parent)
@@ -235,6 +241,12 @@ class ChartView(QtWidgets.QWidget):
         self.selection_color = SELECTION_COLOR
         self.selection_label: Optional[QtWidgets.QLabel] = None
         self.hints: list = []  # 分析の結果を示す線
+        self.shapes: List[dr.Shape] = []     # 表示中の銘柄の図形
+        self.selected: Optional[dr.Shape] = None
+        self.tool = ""
+        self.shape_color, self.shape_width = dr.DEFAULT_COLOR, dr.DEFAULT_WIDTH
+        self._shape_items: list = []
+        self._drag = None  # 動かしている図形: (図形, 動かす点の番号, 始めの位置)
         self.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
 
         self.info = QtWidgets.QLabel()
@@ -273,11 +285,13 @@ class ChartView(QtWidgets.QWidget):
                 lambda pos, p=pane: self._mouse_moved(p, pos))
             pane.plot.showAxis("bottom", n == len(self.panes) - 1)
             box = pane.plot.getViewBox()
-            box.swept.connect(self.select_range)
-            box.clicked.connect(self.clear_selection)
+            box.swept.connect(lambda *a, main=n == 0: self._swept(main, *a))
+            box.clicked.connect(lambda at, main=n == 0: self._clicked(main, at))
             box.menu_asked.connect(self._menu_asked)
         self.selection = None
         self.hints = []
+        self._shape_items = []
+        self._drag = None
         self.selection_label = QtWidgets.QLabel(self.panes[0].widget)
         self.selection_label.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.selection_label.setStyleSheet(
@@ -335,6 +349,7 @@ class ChartView(QtWidgets.QWidget):
         else:
             self.show_bars(INITIAL_BARS)
         self._draw_notes()
+        self._draw_shapes()
         self._show_info(n - 1)
 
     def set_notes(self, marks: list, memos: list, mode: str) -> None:
@@ -433,6 +448,173 @@ class ChartView(QtWidgets.QWidget):
         """縦軸を自動に戻す。"""
         self.auto_y = True
         self._fit_y()
+
+    # --- 図形 ---
+
+    def set_shapes(self, shapes: List[dr.Shape]) -> None:
+        """銘柄の図形を入れ替える。次の set_data から表示する。"""
+        self.shapes, self.selected = list(shapes), None
+
+    @property
+    def shown_shapes(self) -> List[dr.Shape]:
+        return [s for s in self.shapes if self.data and s.visible(self.data.dates[-1])]
+
+    def set_tool(self, tool: str) -> None:
+        self.tool = tool
+        if tool:
+            self.selected = None
+            self.clear_selection()
+            self._draw_shapes()
+        shape = QtCore.Qt.CursorShape.CrossCursor if tool else QtCore.Qt.CursorShape.ArrowCursor
+        self.panes[0].widget.viewport().setCursor(shape)
+        self.tool_changed.emit(tool)
+
+    def set_shape_color(self, color: str) -> None:
+        """これから描く図形の色。図形を選んでいれば、その色も変える。"""
+        self.shape_color = color
+        self._restyle("color", color)
+
+    def set_shape_width(self, width: float) -> None:
+        self.shape_width = width
+        self._restyle("width", width)
+
+    def _restyle(self, name: str, value) -> None:
+        if self.selected is not None:
+            setattr(self.selected, name, value)
+            self._draw_shapes()
+            self.shapes_changed.emit()
+
+    def delete_shape(self) -> bool:
+        if self.selected is None:
+            return False
+        self.shapes = [s for s in self.shapes if s is not self.selected]
+        self.selected = None
+        self._draw_shapes()
+        self.shapes_changed.emit()
+        return True
+
+    def clear_shapes(self) -> None:
+        self.shapes, self.selected = [], None
+        self._draw_shapes()
+        self.shapes_changed.emit()
+
+    def _pixels(self, x: float, y: float) -> tuple:
+        p = self.price.getViewBox().mapViewToScene(QtCore.QPointF(x, y))
+        return p.x(), p.y()
+
+    def _shape_at(self, at: QtCore.QPointF) -> Optional[dr.Shape]:
+        """クリックした所に一番近い図形。離れていれば None。"""
+        x, y = self._pixels(at.x(), at.y())
+        best, near = None, GRAB + 1e-9
+        for s in self.shown_shapes:
+            spots = [self._pixels(*p) for p in s.positions(self.data.dates)]
+            d = dr.distance(s, spots, x, y) - s.width / 2
+            if d <= near:
+                best, near = s, d
+        return best
+
+    def _point(self, at: QtCore.QPointF) -> tuple:
+        i = max(0, min(len(self.data) - 1, int(round(at.x()))))
+        return self.data.dates[i], float(at.y())
+
+    def _clicked(self, main: bool, at: QtCore.QPointF) -> None:
+        self.setFocus()
+        if main and self.data and self.tool == dr.HLINE:
+            self._add_shape([self._point(at)])
+            return
+        if self.tool:
+            return  # 直線と矩形はドラッグで描く
+        self.selected = self._shape_at(at) if main and self.data else None
+        self._draw_shapes()
+        if self.selected is None:
+            self.clear_selection()
+
+    def _swept(self, main: bool, start, now, first: bool, last: bool) -> None:
+        if not self.data:
+            return
+        if self.tool and main:
+            points = [self._point(now)] if self.tool == dr.HLINE else [self._point(start), self._point(now)]
+            if not last:
+                self._draw_shapes(dr.Shape(self.tool, points, self.shape_color, self.shape_width))
+            elif len(points) == 1 or points[0] != points[1]:
+                self._add_shape(points)
+            return
+        if self.tool:
+            return
+        if first:
+            self._drag = self._grab(start) if main else None
+        if self._drag is None:
+            self.select_range(start.x(), now.x())
+            return
+        self._move_shape(start, now)
+        if last:
+            self._drag = None
+            self.shapes_changed.emit()
+
+    def _grab(self, at: QtCore.QPointF) -> Optional[tuple]:
+        """選んでいる図形の上でドラッグを始めたか。端の近くならその端だけを動かす。"""
+        s = self.selected
+        if s is None or self._shape_at(at) is not s:
+            return None
+        x, y = self._pixels(at.x(), at.y())
+        spots = s.positions(self.data.dates)
+        end = None
+        if s.kind != dr.HLINE:
+            gaps = [np.hypot(a - x, b - y) for a, b in (self._pixels(*p) for p in spots)]
+            if min(gaps) <= 2 * GRAB:
+                end = int(np.argmin(gaps))
+        return s, end, spots
+
+    def _move_shape(self, start, now) -> None:
+        shape, end, spots = self._drag
+        dx, dy = int(round(now.x() - start.x())), now.y() - start.y()
+        moving = [n for n in range(len(spots)) if end is None or n == end]
+        xs = [spots[n][0] for n in moving]
+        dx = max(-min(xs), min(len(self.data) - 1 - max(xs), dx))  # 形を保ったまま足のある範囲に収める
+        points = list(shape.points)
+        for n in moving:
+            points[n] = self.data.dates[spots[n][0] + dx], float(spots[n][1] + dy)
+        shape.points = points
+        self._draw_shapes()
+
+    def _add_shape(self, points: list) -> None:
+        shape = dr.Shape(self.tool, points, self.shape_color, self.shape_width)
+        self.shapes.append(shape)
+        self.set_tool("")  # 1つ描いたら選択に戻る
+        self.selected = shape
+        self._draw_shapes()
+        self.shapes_changed.emit()
+
+    def _draw_shapes(self, draft: Optional[dr.Shape] = None) -> None:
+        for item in self._shape_items:
+            self.price.removeItem(item)
+        self._shape_items = []
+        for s in self.shown_shapes + ([draft] if draft else []):
+            spots = s.positions(self.data.dates)
+            pen = pg.mkPen(s.color, width=s.width)
+            if s.kind == dr.HLINE:
+                item = pg.InfiniteLine(spots[0][1], angle=0, pen=pen)
+            elif s.kind == dr.LINE:
+                item = pg.PlotCurveItem(*[list(v) for v in zip(*spots)], pen=pen)
+            else:
+                (x0, y0), (x1, y1) = spots
+                item = QtWidgets.QGraphicsRectItem(
+                    QtCore.QRectF(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0)))
+                item.setPen(pen)
+                fill = QtGui.QColor(s.color)
+                fill.setAlpha(28)
+                item.setBrush(pg.mkBrush(fill))
+            self._add_item(item, 10)
+            if s is self.selected:
+                x, y = zip(*spots)
+                self._add_item(pg.ScatterPlotItem(x, y, symbol="s", size=10, pen=pg.mkPen(s.color, width=2),
+                                                  brush=pg.mkBrush("w")), 11)
+
+    def _add_item(self, item, z: int) -> None:
+        item.setZValue(z)
+        item.setAcceptedMouseButtons(QtCore.Qt.MouseButton.NoButton)
+        self.price.addItem(item, ignoreBounds=True)
+        self._shape_items.append(item)
 
     # --- 期間の選択と右クリック ---
 
