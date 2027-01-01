@@ -2,3 +2,5 @@ yfinance>=1.0
 pandas>=2.0
 xlrd>=2.0.1
 openpyxl>=3.1
+PySide6-Essentials>=6.5
+pyqtgraph>=0.13.7

@@ -142,6 +142,12 @@ class PriceStore:
         row = self.conn.execute("SELECT MAX(d) FROM bars WHERE sid=?", (self._sid(symbol),)).fetchone()
         return int_to_date(row[0]) if row and row[0] else None
 
+    def latest_date(self) -> Optional[dt.date]:
+        """全銘柄の中で一番新しい日付。銘柄ごとに索引を引くので日足が多くても速い。"""
+        row = self.conn.execute(
+            "SELECT MAX((SELECT MAX(d) FROM bars WHERE sid=symbols.id)) FROM symbols").fetchone()
+        return int_to_date(row[0]) if row[0] else None
+
     def bars(self, symbol: str, start: Optional[dt.date] = None,
              end: Optional[dt.date] = None) -> list[Bar]:
         sql = "SELECT d, open, high, low, close, volume FROM bars WHERE sid=?"

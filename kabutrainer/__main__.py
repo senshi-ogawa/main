@@ -1,5 +1,6 @@
 """コマンドラインの入口。
 
+    python -m kabutrainer                   画面を開く
     python -m kabutrainer update            銘柄一覧と株価を最新にする
     python -m kabutrainer update --limit 20 最初の20銘柄だけ試す
     python -m kabutrainer update --symbols 7203.T,USDJPY=X
@@ -82,6 +83,12 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_gui(args: argparse.Namespace) -> int:
+    from .ui.main_window import run  # 画面を使わないときは Qt を読み込まない
+
+    return run(Path(args.db) if args.db else paths.prices_db_path())
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="kabutrainer", description="株取引練習アプリ")
     p.add_argument("--db", help="株価データベースの場所（省略時はユーザーのデータフォルダ）")
@@ -99,8 +106,7 @@ def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     args = p.parse_args(argv)
     if not args.command:
-        # 今はまだ画面がないので、起動したらデータ更新を行う
-        args = p.parse_args([*argv, "update"])
+        return cmd_gui(args)
     return args.func(args)
 
 
