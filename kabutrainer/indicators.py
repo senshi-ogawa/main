@@ -242,6 +242,12 @@ class Indicator:
         return base
 
 
+AVERAGES = ("sma", "ema", "wma")  # 移動平均線は合わせて MAX_AVERAGES 本まで
+MAX_AVERAGES = 10
+AVERAGE_COLORS = ("#e08a00", "#2c9a57", "#8a4fc0", "#d6303a", "#1f6fc4",
+                  "#008b8b", "#a0522d", "#c71585", "#556b2f", "#444444")
+
+
 def defaults() -> List[Indicator]:
     out = [Indicator.new("sma", period=n) for n in (5, 25, 75)]
     for ind, color in zip(out, ("#e08a00", "#2c9a57", "#8a4fc0")):

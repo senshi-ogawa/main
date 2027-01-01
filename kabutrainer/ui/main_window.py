@@ -196,15 +196,17 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _build_action_box(self) -> None:
         settings = QtCore.QSettings(str(self.db.parent / "window.ini"), QtCore.QSettings.Format.IniFormat)
-        box = self.action_box = ActionBox(self.chart)
+        box = self.action_box = ActionBox(self.chart, self.practice)
         box.hide()
         self.action_box_wanted = True
         self.action_pos = settings.value("actions", QtCore.QPoint(12, 70))
         practice = self.practice
         box.buttons["next"].clicked.connect(practice.next_day)
         box.buttons["back"].clicked.connect(practice.previous_day)
-        box.buttons["buy"].clicked.connect(lambda: practice.add_order(1))
-        box.buttons["sell"].clicked.connect(practice.ask_sell)
+        box.buttons["buy"].clicked.connect(lambda: box.open("buy"))
+        box.buttons["sell"].clicked.connect(lambda: box.open("sell"))
+        box.finish.clicked.connect(practice.end_practice)
+        box.resized.connect(lambda: box.place(self.action_pos.x(), self.action_pos.y()))
         box.cancel.clicked.connect(practice.clear_order)
         box.moved.connect(self._keep_action_pos)
         self.chart.menu_asked.connect(lambda i, pos: self.chart_menu(i).exec(pos))
@@ -217,8 +219,14 @@ class MainWindow(QtWidgets.QMainWindow):
         QtCore.QSettings(str(self.db.parent / "window.ini"),
                          QtCore.QSettings.Format.IniFormat).setValue("actions", self.action_pos)
 
+    def open_action(self, page: str) -> None:
+        self.action_box_wanted = True
+        self.update_action_box()
+        self.action_box.open(page)
+
     def update_action_box(self) -> None:
         box = self.action_box
+        box.open("")
         box.setVisible(self.practice.active and self.action_box_wanted)
         box.adjustSize()
         box.place(self.action_pos.x(), self.action_pos.y())
@@ -330,7 +338,16 @@ class MainWindow(QtWidgets.QMainWindow):
             json.dumps([i.to_dict() for i in items], ensure_ascii=False, indent=1), encoding="utf-8")
 
     def add_indicator(self, key: str) -> None:
-        self.set_indicators(self.chart.indicators + [ind.Indicator.new(key)])
+        new = ind.Indicator.new(key)
+        if key in ind.AVERAGES:
+            averages = [i for i in self.chart.indicators if i.key in ind.AVERAGES]
+            if len(averages) >= ind.MAX_AVERAGES:
+                self.status.setText(f"移動平均線は合計{ind.MAX_AVERAGES}本までです。")
+                QtWidgets.QMessageBox.information(self, "指標", self.status.text())
+                return
+            used = {i.colors[0] for i in averages}
+            new.colors = [next((c for c in ind.AVERAGE_COLORS if c not in used), new.colors[0])]
+        self.set_indicators(self.chart.indicators + [new])
 
     def _edit_indicators(self) -> None:
         dialog = IndicatorDialog(self.chart.indicators, self)

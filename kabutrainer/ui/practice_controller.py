@@ -18,7 +18,6 @@ from .costs_dialog import CostsDialog
 from .notes_dialog import NotesDialog
 from .practice_panel import PracticePanel
 from .rules_dialog import RulesDialog
-from .sell_dialog import SellDialog
 
 MEMO_MODES = ("全文", "T", "非表示")
 RULE_MODES = ("表示", "アイコンのみ", "非表示")
@@ -39,11 +38,12 @@ class PracticeController(QtCore.QObject):
         self.session: Optional[pr.Session] = self.files.current()
         self.order_side = 0  # +1 買い / -1 売り
         self.memo_mode = "全文"
-        self.order_lots: Optional[list] = None  # 売る建玉の指定。None は古い順
+        self.order_lots: Optional[list] = None  # 決済する建玉の指定。None は古い順
+        self.order_mode = ""  # open 新規 / close 決済 / 空はキー操作
         self.next_amount: Optional[int] = None  # 次に始める練習の資金
         p = self.panel = PracticePanel()
         p.buy.clicked.connect(lambda: self.add_order(1))
-        p.sell.clicked.connect(self.ask_sell)
+        p.sell.clicked.connect(lambda: self.window.open_action("sell"))
         p.nothing.clicked.connect(self.clear_order)
         p.quantity.valueChanged.connect(lambda _: self._quantity_changed())
         p.next.clicked.connect(self.next_day)
@@ -108,7 +108,7 @@ class PracticeController(QtCore.QObject):
     def _open(self, session: Optional[pr.Session], keep_width: bool = False) -> None:
         self.session = session
         self.files.set_current(session)
-        self.order_side, self.order_lots = 0, None
+        self.order_side, self.order_lots, self.order_mode = 0, None, ""
         self.panel.quantity.setValue(0)
         self.panel.memo.clear()
         symbol = self.symbol()
@@ -122,36 +122,47 @@ class PracticeController(QtCore.QObject):
         if not self.active:
             return
         self.order_lots = None
-        if side != self.order_side:
+        if side != self.order_side or self.order_mode:
+            self.order_mode = ""
             self.panel.quantity.setValue(0)
             self.order_side = side
         self.panel.quantity.setValue(self.panel.quantity.value() + self.session.unit)
         self._show_order()
 
-    def ask_sell(self) -> None:
-        """「売る」のボタン。持っていれば、いつ買った分を何株売るかを選ぶ。"""
+    def set_order(self, side: int, qty: int, mode: str, lots: Optional[list] = None) -> None:
+        """操作の箱からの注文。次の日へ進むと約定する。"""
         if not self.active:
             return
-        s = self.session
-        lots = [lot for lot in s.account(self.costs).lots if lot[1] > 0]
-        if not lots:
-            if s.fx:
-                self.add_order(-1)  # 為替は売りから始められる
-            else:
-                self.warn("売れる株がありません。")
-            return
-        last = self.store.bars(s.symbol, end=s.current_date)[-1]
-        dialog = SellDialog(lots, s.unit, last.close, self.rate(last.date),
-                            self.order_lots or [], self.window)
-        if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
-            self.sell_lots(dialog.picks())
-
-    def sell_lots(self, picks: list) -> None:
-        total = sum(qty for _date, qty in picks)
-        self.order_side, self.order_lots = -1, None
-        self.panel.quantity.setValue(total)
-        self.order_lots = picks
+        self.session.check_order(qty)
+        self.order_side, self.order_mode, self.order_lots = side, mode, None
+        self.panel.quantity.setValue(qty)
+        self.order_lots = lots
         self._show_order()
+
+    def holdings(self, sign: int) -> list:
+        """買い (+1) か売り建て (-1) の建玉 [建てた日, 数量, 価格, 換算]。数量は正の数。"""
+        if self.session is None:
+            return []
+        return [[d, abs(q), p, r] for d, q, p, r in self.session.account(self.costs).lots
+                if q * sign > 0]
+
+    def close_lot(self, sign: int, date: str, qty: int) -> None:
+        """sign 側の建玉を1つ選んで決済する。ほかの建玉を選ぶと、注文に足される。"""
+        side = -sign
+        picks = dict(self.order_lots or []) \
+            if self.order_side == side and self.order_mode == "close" else {}
+        picks[date] = qty
+        self.set_order(side, sum(picks.values()), "close", [list(x) for x in picks.items()])
+
+    def close_all(self, sign: int) -> None:
+        lots = self.holdings(sign)
+        if lots:
+            self.set_order(-sign, sum(l[1] for l in lots), "close", [[l[0], l[1]] for l in lots])
+
+    def latest_price(self) -> tuple:
+        """練習日の終値と、円への換算。"""
+        last = self.store.bars(self.session.symbol, end=self.session.current_date)[-1]
+        return last.close, self.rate(last.date)
 
     def _quantity_changed(self) -> None:
         if self.order_lots and sum(q for _d, q in self.order_lots) != self.panel.quantity.value():
@@ -159,7 +170,7 @@ class PracticeController(QtCore.QObject):
         self._show_order()
 
     def clear_order(self) -> None:
-        self.order_side, self.order_lots = 0, None
+        self.order_side, self.order_lots, self.order_mode = 0, None, ""
         self.panel.quantity.setValue(0)
         self._show_order()
 
@@ -176,17 +187,21 @@ class PracticeController(QtCore.QObject):
             text = "「買い」か「売り」を選んでください"
         else:
             text = f"{'買い' if self.order_side > 0 else '売り'} {qty:,}"
-        if qty and self.order_side < 0 and self.order_lots:
+        if qty and self.order_mode == "open" and self.order_side < 0:
+            text = f"新規売り {qty:,}"
+        elif qty and self.order_mode == "close" and self.order_side > 0:
+            text = f"買い戻し {qty:,}"
+        if qty and self.order_lots:
             text += "（" + "、".join(f"{d[5:].replace('-', '/')}分 {q:,}" for d, q in self.order_lots) + "）"
         self.panel.order_label.setText(f"→ {text}")
         self.window.action_box.order.setText(f"次の日：{text}")
         self.window.action_box.adjustSize()
         self._show_rule_check()
 
-    def _judge(self, pending: Optional[int] = None) -> dict:
+    def _judge(self, pending: Optional[int] = None, mode: str = "") -> dict:
         s = self.session
         bars = self.store.bars(s.symbol, end=s.current_date)
-        return pr.judge(s, bars, self.costs, self.book, pending, self.rate)
+        return pr.judge(s, bars, self.costs, self.book, pending, self.rate, mode)
 
     def _show_rule_check(self) -> None:
         """入力中の注文がルールに沿っているか。売買は止めない。"""
@@ -194,7 +209,7 @@ class PracticeController(QtCore.QObject):
         qty = self.panel.quantity.value()
         broken = None
         if self.active and self.rule_mode != "非表示" and (not qty or self.order_side):
-            judged = self._judge(self.order_side * qty)
+            judged = self._judge(self.order_side * qty, self.order_mode)
             broken = judged.get(self.session.current)
         # 何もしていない日は、守れていない「売る」ルールがあるときだけ知らせる
         if broken is None or (not qty and not broken):
@@ -216,9 +231,9 @@ class PracticeController(QtCore.QObject):
             raise ValueError("「買い」か「売り」を選んでください。")
         bars = self.store.bars(self.session.symbol)
         day = self.session.advance(bars, self.order_side * qty, self.panel.memo.text(),
-                                   self.costs, self.rate, self.order_lots)
+                                   self.costs, self.rate, self.order_lots, self.order_mode)
         self.files.save(self.session)
-        self.order_side, self.order_lots = 0, None
+        self.order_side, self.order_lots, self.order_mode = 0, None, ""
         self.panel.quantity.setValue(0)
         self.panel.memo.clear()
         return day
@@ -311,9 +326,11 @@ class PracticeController(QtCore.QObject):
         rate = s.final_rate if s.ended else self.rate(bars[-1].date)
         profit = s.profit(price, rate, self.costs)
         held = "なし"
-        if a.qty:
-            held = (f"{'売り建て ' if a.qty < 0 else ''}{abs(a.qty):,}（取得 {a.avg:,.5g}、"
-                    f"含み損益 {a.unrealized(price, rate, s.fx):+,.0f}円）")
+        if a.lots:
+            held = "<br>".join(
+                f"{label} {a.side(sign)[0]:,}（取得 {a.side(sign)[1]:,.5g}、"
+                f"含み損益 {a.unrealized(price, rate, s.fx, sign):+,.0f}円）"
+                for sign, label in ((1, "買い"), (-1, "売り建て")) if a.side(sign)[0])
         head = f"{s.code} {s.name}：" + (f"{s.ended} に終了しました" if s.ended else "練習中")
         p.summary.setText(
             f"<b>{head}</b><br>保有：{held}<br>損益：<b>{profit:+,.0f}円</b>"
@@ -402,10 +419,21 @@ class PracticeController(QtCore.QObject):
     def ask_end(self) -> None:
         if not self.active:
             return
-        held = self.session.account(self.costs).qty
+        held = self.session.account(self.costs).lots
         text = "保有が残っていますが終了しますか？" if held else "この取引を終了しますか？"
         if self._confirm(text):
             self.end()
+
+    def end_practice(self) -> None:
+        """「練習を終了する」。最初の状態に戻す。記録は取引の一覧に残る。"""
+        if self.session is None or not self._confirm(
+                "練習を終了して、保有や資金を最初の状態に戻しますか？\n"
+                "（この練習の記録は「取引の一覧」に残ります）"):
+            return
+        if self.active:
+            self.end()
+        self.next_amount = None
+        self.close_session()
 
     def choose_session(self) -> None:
         sessions = self.files.load_all()

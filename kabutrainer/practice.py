@@ -3,8 +3,9 @@
 1つの「取引」は1銘柄で、取引開始日から1日ずつ進める。判断した日の翌日の始値で約定する。
 記録は日ごとの判断を持つだけで、現金や保有はそこから毎回計算し直す。
 
-株は代金を現金で受け払いする（空売りなし）。為替は差金決済で、建てたときは現金が動かず、
-決済した分の損益だけが現金になる（レバレッジ1倍、売りからも始められる）。
+株の買いは代金を現金で受け払いする。株の新規売り（空売り）と為替は差金決済で、建てたときは
+現金が動かず、決済した分の損益だけが現金になる。いずれもレバレッジは1倍まで。
+同じ銘柄の買いと売り建ては、同時に持てる（両建て）。
 """
 from __future__ import annotations
 
@@ -74,11 +75,19 @@ class Day:
     rate: float = 1.0       # 約定日の、価格の通貨から円への換算
     fee: float = 0.0
     rejected: str = ""      # 約定しなかった理由
+    mode: str = ""          # open 新規 / close 決済 / 空なら反対の建玉を先に決済して残りを新規
     lots: List[list] = field(default_factory=list)  # 決済する建玉の指定 [建てた日, 数量]
 
     @property
     def action(self) -> str:
-        return "買い" if self.order > 0 else "売り" if self.order < 0 else "何もしない"
+        if not self.order:
+            return "何もしない"
+        side = "買い" if self.order > 0 else "売り"
+        if self.mode == "open" and self.order < 0:
+            return "新規売り"
+        if self.mode == "close" and self.order > 0:
+            return "買い戻し"
+        return side
 
 
 @dataclass
@@ -93,17 +102,23 @@ class Account:
     tax: float = 0.0
     deposited: float = 0.0
 
-    def unrealized(self, price: float, rate: float = 1.0, fx: bool = False) -> float:
-        if not self.qty:
-            return 0.0
-        if fx:
-            return self.qty * (price - self.avg) * rate
-        return self.qty * (price * rate - self.avg * self.avg_rate)
+    def side(self, sign: int) -> tuple:
+        """買い (+1) か売り建て (-1) の (数量, 平均の取得価格)。数量は正の数。"""
+        lots = [lot for lot in self.lots if lot[1] * sign > 0]
+        qty = sum(abs(lot[1]) for lot in lots)
+        return qty, (sum(abs(lot[1]) * lot[2] for lot in lots) / qty if qty else 0.0)
+
+    def unrealized(self, price: float, rate: float = 1.0, fx: bool = False,
+                   sign: int = 0) -> float:
+        """含み損益。sign を指定すると、買いか売り建ての片方だけ。"""
+        return sum(qty * ((price - cost) * rate if fx else price * rate - cost * cost_rate)
+                   for _date, qty, cost, cost_rate in self.lots if not sign or qty * sign > 0)
 
     def equity(self, price: float, rate: float = 1.0, fx: bool = False) -> float:
         if fx:
             return self.cash + self.unrealized(price, rate, fx)
-        return self.cash + self.qty * price * rate
+        return (self.cash + self.side(1)[0] * price * rate
+                + self.unrealized(price, rate, sign=-1))
 
 
 @dataclass
@@ -159,8 +174,8 @@ class Session:
 
     def advance(self, bars: Sequence[Bar], order: int, memo: str, costs: Costs,
                 rate: Callable[[dt.date, bool], float] = lambda d, opening: 1.0,
-                lots: Optional[List[list]] = None) -> Day:
-        """翌日へ進む。lots は売るときに指定する建玉で、省略すると古い順。bars は銘柄の全部の日足。翌日がなければ ValueError。"""
+                lots: Optional[List[list]] = None, mode: str = "") -> Day:
+        """翌日へ進む。lots は決済する建玉の指定で、省略すると古い順。mode は Day.mode。"""
         if self.ended:
             raise ValueError("この取引は終了しています。")
         self.check_order(order)
@@ -168,8 +183,12 @@ class Session:
         nxt = next((b for b in bars if b.date > today), None)
         if nxt is None:
             raise ValueError("これより先の株価データがありません。「取引を終了」してください。")
-        day = Day(self.current, order, memo.strip())
-        if order and lots:
+        day = Day(self.current, order, memo.strip(), mode=mode if order else "")
+        if order and mode == "close":
+            held = self.account(costs, self.current).side(-1 if order > 0 else 1)[0]
+            if abs(order) > held:
+                raise ValueError("指定した分の保有が足りません。")
+        if order and lots and mode != "open":
             self._check_lots(order, lots, costs)
             day.lots = [[date, int(qty)] for date, qty in lots if qty]
         if order:
@@ -208,16 +227,23 @@ class Session:
         return day
 
     def _reject_reason(self, day: Day, costs: Costs) -> str:
-        a = self.account(costs)
-        after = a.qty + day.order
+        a = self.account(costs, self.current)
+        order, price, rate = day.order, day.price, day.rate
+        opposite = a.side(-1 if order > 0 else 1)[0]
+        closing = 0 if day.mode == "open" else min(abs(order), opposite)
+        opening = abs(order) - closing
+        if not opening:
+            return ""
         if self.fx:
-            value = abs(after) * day.price * day.rate
-            if abs(after) > abs(a.qty) and value > a.equity(day.price, day.rate, True):
+            gross = sum(abs(lot[1]) for lot in a.lots) - closing + opening
+            if gross * price * rate > a.equity(price, rate, True):
                 return "資金が足りません（レバレッジは1倍です）"
-        elif after < 0:
+            return ""
+        if order < 0 and day.mode != "open":
             return "保有している株数を超えて売れません"
-        elif day.order > 0 and day.order * day.price * day.rate + day.fee > a.cash:
-            return "現金が足りません"
+        locked = sum(-qty * cost * cost_rate for _d, qty, cost, cost_rate in a.lots if qty < 0)
+        if opening * price * rate + day.fee > a.cash - locked:
+            return "現金が足りません" if order > 0 else "空売りの担保にする現金が足りません"
         return ""
 
     def finish(self, price: float, rate: float = 1.0) -> None:
@@ -248,7 +274,8 @@ def _apply(a: Account, day: Day, fx: bool, costs: Costs) -> None:
     left = abs(order)
     closed = False
     # 反対売買は、指定された建玉から (残りは古い順に) 決済する
-    opposite = [lot for lot in a.lots if (lot[1] > 0) != (order > 0)]
+    opposite = [] if day.mode == "open" else [
+        lot for lot in a.lots if (lot[1] > 0) != (order > 0)]
     chosen = dict(day.lots)
     picks = [(lot, chosen[lot[0]]) for lot in opposite if lot[0] in chosen]
     for lot, wanted in picks + [(lot, left) for lot in opposite]:
@@ -258,18 +285,21 @@ def _apply(a: Account, day: Day, fx: bool, costs: Costs) -> None:
         sign = 1 if lot[1] > 0 else -1
         if fx:
             gain = sign * qty * (price - lot[2]) * rate
+        else:
+            gain = sign * qty * (price * rate - lot[2] * lot[3])
+        if fx or sign < 0:  # 差金決済は損益だけ。株の買いは売った代金が戻る
             a.cash += gain
         else:
-            gain = qty * (price * rate - lot[2] * lot[3])
+            a.cash += qty * price * rate
         a.realized += gain
         lot[1] -= sign * qty
         left -= qty
         closed = True
     a.lots = [lot for lot in a.lots if lot[1]]
-    if left:
+    if left and day.mode != "close":
         a.lots.append([day.fill_date, left if order > 0 else -left, price, rate])
-    if not fx:
-        a.cash -= order * price * rate
+        if not fx and order > 0:
+            a.cash -= left * price * rate
     a.cash -= day.fee
     a.fees += day.fee
     a.qty = sum(lot[1] for lot in a.lots)
@@ -319,9 +349,19 @@ class SessionFiles:
         return next((s for s in self.load_all() if s.id == wanted), None)
 
 
+def holdings_text(a: Account) -> str:
+    parts = []
+    for sign, label in ((1, "買い"), (-1, "売り建て")):
+        qty, avg = a.side(sign)
+        if qty:
+            parts.append(f"{label} {qty:,}（取得 {avg:,.5g}）")
+    return "／".join(parts)
+
+
 def judge(session: Session, bars: Sequence[Bar], costs: Costs, book: Rulebook,
           pending: Optional[int] = None,
-          rate: Callable[[dt.date, bool], float] = lambda d, opening: 1.0) -> dict:
+          rate: Callable[[dt.date, bool], float] = lambda d, opening: 1.0,
+          pending_mode: str = "") -> dict:
     """日付ごとの、破っている条件式ルールの一覧。pending は今日の入力中の注文。
 
     条件式のルールがなければ空の辞書。
@@ -331,14 +371,17 @@ def judge(session: Session, bars: Sequence[Bar], costs: Costs, book: Rulebook,
     series = Series(ChartData.from_bars(bars))
     index = {b.date.isoformat(): i for i, b in enumerate(bars)}
     orders = [(d.date, d.order) for d in session.days]
+    modes = {d.date: d.mode for d in session.days}
     if pending is not None:
         orders.append((session.current, pending))
     out = {}
     for date, order in orders:
         if date in index:
             a = session.account(costs, date)
-            out[date] = violations(book.rules, series, index[date], order, a.qty, a.avg, a.cash,
-                                   rate(dt.date.fromisoformat(date), False))
+            mode = pending_mode if date == session.current and pending is not None \
+                else modes.get(date, "")
+            out[date] = violations(book.rules, series, index[date], order, a.side(1), a.side(-1),
+                                   a.cash, rate(dt.date.fromisoformat(date), False), mode)
     return out
 
 
@@ -386,7 +429,7 @@ def export_text(session: Session, bars: Sequence[Bar], costs: Costs,
     lines += [f"{b.date},{b.open:g},{b.high:g},{b.low:g},{b.close:g},{b.volume}" for b in upto]
     lines += [
         "", "## 結果",
-        f"保有: {a.qty:,}" + (f"（取得価格 {a.avg:,.5g}、評価価格 {price:,.5g}）" if a.qty else ""),
+        "保有: " + (holdings_text(a) + f"（評価価格 {price:,.5g}）" if a.lots else "なし"),
         f"実現損益: {a.realized:+,.0f}円 ／ 含み損益: {a.unrealized(price, rate, session.fx):+,.0f}円",
         f"手数料: {a.fees:,.0f}円 ／ 税金: {a.tax:,.0f}円",
         f"最終の損益: {session.profit(price, rate, costs):+,.0f}円",
