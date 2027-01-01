@@ -26,6 +26,7 @@ MIN_BARS = 15            # ホイールで拡大できる下限
 RIGHT_SPACE = 3          # 最新の足の右に空ける本数
 SELECTION_COLOR = "#f2c14e"
 SELECTION_ALPHA = 55
+HINT_COLOR = "#b000c8"
 AXIS_WIDTH = 76
 BODY = 0.35              # 足の幅の半分
 
@@ -233,6 +234,7 @@ class ChartView(QtWidgets.QWidget):
         self.selection: Optional[tuple] = None  # 選択中の足の番号 (最初, 最後)
         self.selection_color = SELECTION_COLOR
         self.selection_label: Optional[QtWidgets.QLabel] = None
+        self.hints: list = []  # 分析の結果を示す線
         self.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
 
         self.info = QtWidgets.QLabel()
@@ -275,6 +277,7 @@ class ChartView(QtWidgets.QWidget):
             box.clicked.connect(self.clear_selection)
             box.menu_asked.connect(self._menu_asked)
         self.selection = None
+        self.hints = []
         self.selection_label = QtWidgets.QLabel(self.panes[0].widget)
         self.selection_label.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.selection_label.setStyleSheet(
@@ -451,6 +454,26 @@ class ChartView(QtWidgets.QWidget):
             pane.region.hide()
         if self.selection_label:
             self.selection_label.hide()
+
+    def show_hint(self, points: list, lines: list) -> None:
+        """分析で見つけた形 (折れ線) と補助線 (点線) を重ねる。前の線は消す。"""
+        self.clear_hint()
+        pens = [(points, pg.mkPen(HINT_COLOR, width=3))] + [
+            (line, pg.mkPen(HINT_COLOR, width=2, style=QtCore.Qt.PenStyle.DashLine)) for line in lines]
+        for pts, pen in pens:
+            if not pts:
+                continue
+            x, y = zip(*pts)
+            item = pg.PlotDataItem(x, y, pen=pen, symbol="o" if len(pts) == 1 else None,
+                                   symbolSize=14, symbolPen=pen, symbolBrush=None)
+            item.setZValue(20)
+            self.price.addItem(item, ignoreBounds=True)
+            self.hints.append(item)
+
+    def clear_hint(self) -> None:
+        for item in self.hints:
+            self.price.removeItem(item)
+        self.hints = []
 
     def set_selection_color(self, color: str) -> None:
         self.selection_color = color

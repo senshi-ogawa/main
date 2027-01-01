@@ -1,0 +1,99 @@
+"""「分析」の結果。選んだ項目の根拠を、チャートに線で示す。"""
+from __future__ import annotations
+
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from ..analysis import DOWN, MATCH, NOTE, UP, Result, as_text, summary
+
+ROLE = QtCore.Qt.ItemDataRole.UserRole
+ARROWS = {UP: ("↑ 上向き", "#d6303a"), DOWN: ("↓ 下向き", "#1f6fc4")}
+
+
+class AnalysisDialog(QtWidgets.QDialog):
+    def __init__(self, result: Result, title: str, chart, parent=None) -> None:
+        super().__init__(parent)
+        self.result_data, self.title, self.chart = result, title, chart
+        self.dates = chart.data.dates
+        self.setWindowTitle("選んだ範囲の分析")
+        self.resize(460, 660)
+        first, last = result.first, result.last
+        head = QtWidgets.QLabel(
+            f"<b>{title}</b><br>{self.dates[first]:%Y/%m/%d} 〜 {self.dates[last]:%Y/%m/%d}"
+            f"（{last - first + 1:,}本）<br>{summary(result)}")
+        head.setWordWrap(True)
+
+        self.tree = QtWidgets.QTreeWidget()
+        self.tree.setHeaderLabels(["手法", "近さ", "一般的な見方"])
+        header = self.tree.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
+        header.resizeSection(1, 62)
+        header.resizeSection(2, 92)
+        groups = {}
+        firsts = []
+        for n, f in enumerate(result.findings):
+            if f.category not in groups:
+                group = groups[f.category] = QtWidgets.QTreeWidgetItem([f.category])
+                group.setFlags(QtCore.Qt.ItemFlag.ItemIsEnabled)
+                font = group.font(0)
+                font.setBold(True)
+                group.setFont(0, font)
+                self.tree.addTopLevelItem(group)
+            arrow, color = ARROWS.get(f.direction, ("― 中立", "#555555"))
+            item = QtWidgets.QTreeWidgetItem([f.name, f"{f.score}%", arrow])
+            item.setData(0, ROLE, n)
+            item.setToolTip(0, f.name)
+            item.setForeground(2, QtGui.QBrush(QtGui.QColor(color)))
+            if f.score >= MATCH:
+                font = item.font(1)
+                font.setBold(True)
+                item.setFont(1, font)
+            groups[f.category].addChild(item)
+            firsts.append(item)
+        self.tree.expandAll()
+        self.detail = QtWidgets.QLabel()
+        self.detail.setWordWrap(True)
+        self.detail.setMinimumHeight(130)
+        self.detail.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop)
+        self.detail.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
+        note = QtWidgets.QLabel("<br>".join(result.notes + [NOTE]))
+        note.setWordWrap(True)
+        note.setStyleSheet("color:#666; font-size:11px;")
+        self.copy = QtWidgets.QPushButton("結果をコピー")
+        self.copy.clicked.connect(self._copy)
+        close = QtWidgets.QPushButton("閉じる")
+        close.clicked.connect(self.close)
+        bottom = QtWidgets.QHBoxLayout()
+        bottom.addWidget(self.copy)
+        bottom.addStretch(1)
+        bottom.addWidget(close)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.addWidget(head)
+        layout.addWidget(self.tree, 1)
+        layout.addWidget(self.detail)
+        layout.addWidget(note)
+        layout.addLayout(bottom)
+        self.tree.currentItemChanged.connect(lambda item, _old: self._show(item))
+        self.finished.connect(lambda _: self.chart.clear_hint())
+        if firsts:
+            self.tree.setCurrentItem(firsts[0])
+
+    def _show(self, item) -> None:
+        n = item.data(0, ROLE) if item else None
+        if n is None:
+            return
+        f = self.result_data.findings[n]
+        self.detail.setText(f"<b>{f.name}</b>（{f.grade}、近さ {f.score}%）<br>{f.reading}"
+                            f"<br><b>確かめる点：</b>{f.check}")
+        self.chart.show_hint(f.points, f.lines)
+
+    def text(self) -> str:
+        return as_text(self.result_data, self.title, self.dates)
+
+    def _copy(self) -> None:
+        QtWidgets.QApplication.clipboard().setText(self.text())
+        self.copy.setText("コピーしました")
+
+    def closeEvent(self, ev) -> None:
+        self.chart.clear_hint()
+        super().closeEvent(ev)
