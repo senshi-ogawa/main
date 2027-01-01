@@ -14,7 +14,7 @@ import json
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence
+from typing import Callable, Dict, List, NamedTuple, Optional, Sequence
 
 from .chart_data import ChartData
 from .data.store import Bar
@@ -119,6 +119,14 @@ class Account:
             return self.cash + self.unrealized(price, rate, fx)
         return (self.cash + self.side(1)[0] * price * rate
                 + self.unrealized(price, rate, sign=-1))
+
+
+class Shortage(NamedTuple):
+    """資金不足の内訳（円）。"""
+
+    need: float
+    free: float
+    most: int       # 今の資金で注文できる最大の数量
 
 
 @dataclass
@@ -226,25 +234,39 @@ class Session:
         self.undone += 1
         return day
 
-    def _reject_reason(self, day: Day, costs: Costs) -> str:
+    def shortage(self, order: int, mode: str, price: float, rate: float, costs: Costs) -> Optional[Shortage]:
+        """この価格で約定すると資金が足りないなら、その内訳。足りるか、新しく建てる分がなければ None。"""
         a = self.account(costs, self.current)
-        order, price, rate = day.order, day.price, day.rate
         opposite = a.side(-1 if order > 0 else 1)[0]
-        closing = 0 if day.mode == "open" else min(abs(order), opposite)
-        opening = abs(order) - closing
-        if not opening:
+        closing = 0 if mode == "open" else min(abs(order), opposite)
+        if abs(order) == closing:
+            return None
+        if self.fx:
+            held = sum(abs(lot[1]) for lot in a.lots) - closing
+            free = a.equity(price, rate, True) - held * price * rate
+        else:
+            free = a.cash - sum(-qty * cost * cost_rate for _d, qty, cost, cost_rate in a.lots if qty < 0)
+
+        def need(qty: int) -> float:
+            return (qty - closing) * price * rate + (0.0 if self.fx else costs.fee(qty * price))
+
+        if need(abs(order)) <= free:
+            return None
+        most = closing + max(0, int(free / (price * rate)))
+        most -= most % self.unit
+        while most > closing and need(most) > free:  # 手数料の分
+            most -= self.unit
+        return Shortage(need(abs(order)), max(0.0, free), max(0, most))
+
+    def _reject_reason(self, day: Day, costs: Costs) -> str:
+        if not self.fx and day.order < 0 and day.mode != "open":
+            held = self.account(costs, self.current).side(1)[0]
+            return "保有している株数を超えて売れません" if -day.order > held else ""
+        if self.shortage(day.order, day.mode, day.price, day.rate, costs) is None:
             return ""
         if self.fx:
-            gross = sum(abs(lot[1]) for lot in a.lots) - closing + opening
-            if gross * price * rate > a.equity(price, rate, True):
-                return "資金が足りません（レバレッジは1倍です）"
-            return ""
-        if order < 0 and day.mode != "open":
-            return "保有している株数を超えて売れません"
-        locked = sum(-qty * cost * cost_rate for _d, qty, cost, cost_rate in a.lots if qty < 0)
-        if opening * price * rate + day.fee > a.cash - locked:
-            return "現金が足りません" if order > 0 else "空売りの担保にする現金が足りません"
-        return ""
+            return "資金が足りません（レバレッジは1倍です）"
+        return "資金が足りません（現金の不足）" if day.order > 0 else "資金が足りません（空売りの担保にする現金の不足）"
 
     def finish(self, price: float, rate: float = 1.0) -> None:
         self.ended, self.final_price, self.final_rate = self.current, price, rate
