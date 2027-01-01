@@ -27,7 +27,7 @@
 
 途中で止めても、取得できた分は残ります。次に更新したときに残りを取得します。
 
-保存場所（数百MBになります）:
+保存場所（株価データとアプリ用の部品で1GB前後になります）:
 
 - Mac: `~/Library/Application Support/KabuTrainer/`
 - Windows: `%LOCALAPPDATA%\KabuTrainer\`
