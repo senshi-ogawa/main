@@ -156,7 +156,11 @@ class TestOperations(TestPracticeScreen):
         buttons["buy"].click()  # 保有がなければ、すぐ株数の欄
         box.quantity.setValue(200)
         box.choices["ok"].click()
-        self.assertIn("買い 200", box.order.text())
+        day = next(b.date for b in practice.store.bars(practice.session.symbol)
+                   if b.date > practice.session.current_date)
+        for label in (box.order, practice.panel.order_label):  # いつ、いくつ約定するか
+            self.assertEqual(label.text(),
+                             f"次の日（{day.month}/{day.day} {'月火水木金土日'[day.weekday()]}）の始値で\n買い 200株")
         buttons["next"].click()
         buttons["buy"].click()
         box.choices["ok"].click()
