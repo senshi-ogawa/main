@@ -16,6 +16,7 @@ from .. import indicators as ind
 from ..analysis import analyze
 from ..chart_data import PERIODS, ChartData, price_decimals, search_symbols
 from ..data.fetch import JST
+from ..paths import command
 from ..data.store import PriceStore, Symbol
 from ..pattern_stats import PatternStats
 from ..practice_file import Favorites
@@ -831,8 +832,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.refresher = p = self._new_process()
         p.finished.connect(lambda code, _status=None, sym=s.symbol: self._refresh_finished(sym, code))
         self.status.setText(f"{s.code} を最新にしています…")
-        p.start(sys.executable, ["-m", "kabutrainer", "--db", str(self.db),
-                                 "update", "--skip-list", "--symbols", s.symbol])
+        p.start(*command(["-m", "kabutrainer", "--db", str(self.db),
+                          "update", "--skip-list", "--symbols", s.symbol]))
 
     def _refresh_finished(self, symbol: str, code: int) -> None:
         if self.refresher is not None:
@@ -878,7 +879,7 @@ class MainWindow(QtWidgets.QMainWindow):
         p.finished.connect(lambda *_: self._list_loaded())
         p.errorOccurred.connect(lambda e: self._list_loaded()
                                 if e == QtCore.QProcess.ProcessError.FailedToStart else None)
-        p.start(sys.executable, ["-m", "kabutrainer", "--db", str(self.db), "update", "--list-only"])
+        p.start(*command(["-m", "kabutrainer", "--db", str(self.db), "update", "--list-only"]))
 
     def _list_loaded(self) -> None:
         if self.lister is None:
@@ -917,7 +918,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._show_progress(0, 0)
         self.update_button.setText("更新を止める")
         self.status.setText(message)
-        p.start(sys.executable, args)
+        p.start(*command(args))
 
     def stop_update(self) -> None:
         # 銘柄ごとに保存しているので、途中で止めても次回続きから始められる

@@ -11,6 +11,14 @@ import sys
 from pathlib import Path
 
 APP_NAME = "KabuTrainer"
+WORKER = "KabuTrainerWorker.exe"  # インストールした Windows 版で、更新や集計を裏で動かすプログラム
+
+
+def command(args: list) -> tuple:
+    """このアプリを別のプロセスで動かす命令 (プログラム, 引数)。args は -m kabutrainer から書く。"""
+    if getattr(sys, "frozen", False):  # インストーラーで入れた版には python がない
+        return str(Path(sys.executable).with_name(WORKER)), args[2:]
+    return sys.executable, args
 
 
 def data_dir() -> Path:
