@@ -21,7 +21,7 @@ from numpy.lib.stride_tricks import sliding_window_view
 
 from . import averages as av
 from . import lineup
-from .analysis import DOWN, UP, Finding, Result, analyze
+from .analysis import DOWN, UP, Finding, Result, analyze, definition_html
 from .chart_data import ChartData
 from .pattern_stats import CLEAR, PatternStats
 from . import technique as tq
@@ -270,6 +270,11 @@ def _arrow(direction: int) -> str:
     return {UP: "<span style='color:#c62828;'>↑</span>", DOWN: "<span style='color:#1565c0;'>↓</span>"}.get(direction, "―")
 
 
+def _why(r: Reason) -> str:
+    """名前の後に続ける短い理由。定義のある法則は、同じことを2度書かないよう、定義だけを赤い太字で添える。"""
+    return definition_html(r.name) or f"：{escape(r.why)}"
+
+
 def _scenario(n: int, s: Scenario, decimals: int) -> str:
     grey = "color:#777;"
     name, what, color = SCENARIOS[s.kind]
@@ -281,7 +286,7 @@ def _scenario(n: int, s: Scenario, decimals: int) -> str:
         return html + f"<p style='margin:0; {grey}'>根拠になる手法は、今は出ていません。</p>"
     torn = s.kind == SIDE and any(r.direction for r in s.reasons)
     html += "<p style='margin:0;'><b>根拠</b>" + ("：上向きと下向きの手法が打ち消し合っている" if torn else "") + "</p>"
-    return html + "".join(f"<p style='margin:0 0 0 8px;'>・<b>{escape(r.name)}</b>：{escape(r.why)}</p>"
+    return html + "".join(f"<p style='margin:0 0 0 8px;'>・<b>{escape(r.name)}</b>{_why(r)}</p>"
                           for r in s.reasons)
 
 
@@ -308,7 +313,7 @@ def to_html(look: Optional[Outlook], found: Sequence[Tuple[str, float, float, in
         rows = [r for k in tiers for r in [r for r in look.used if r.tier == k][:most]]
         if rows:
             html += f"<p style='margin:8px 0 0 0;'><b>{title}</b></p>" + "".join(
-                f"<p style='margin:0 0 0 8px;'>{_arrow(r.direction)} {escape(r.name)}：{escape(r.why)}</p>" for r in rows)
+                f"<p style='margin:0 0 0 8px;'>{_arrow(r.direction)} {escape(r.name)}{_why(r)}</p>" for r in rows)
     html += "<p style='margin:8px 0 0 0;'><b>予想の組み立て</b>（1位の変わり方）</p>" + "".join(
         f"<p style='margin:0 0 0 8px;'>{n}. {name}：{SCENARIOS[kind][0]} {share:.0%}</p>"
         for n, (name, kind, share) in enumerate(look.stages, 1))
@@ -334,7 +339,7 @@ def to_html(look: Optional[Outlook], found: Sequence[Tuple[str, float, float, in
         html += _scenario(n, s, decimals)
     if found:
         html += f"<p style='margin:10px 0 2px 0;'><b>今出ている手法の過去の成績</b>（{look.days}日後、全銘柄）</p>"
-        html += "".join(f"<p style='margin:0 0 2px 0;'>・{escape(name)}：上がっていた割合 {up:.0%}"
+        html += "".join(f"<p style='margin:0 0 2px 0;'>・{escape(name)}{definition_html(name)}：上がっていた割合 {up:.0%}"
                         f"（いつもは{base:.0%}、{count:,}回）</p>" for name, up, base, count in found)
         html += f"<p style='margin:0; {grey}'>いつもとはっきり差があった手法だけです。見込みの計算には入れていません。" \
                 "この成績だけは、練習日より後の期間も含めた集計です。</p>"
