@@ -252,3 +252,60 @@ class TestOutlookScreen(TestPracticeScreen):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestOwnTechniques(unittest.TestCase):
+    """読み込んだ手法を、見通しの根拠に使う。"""
+
+    def own(self):
+        from kabutrainer import technique as tq
+        return tq.read("""[{"name": "自分の線", "summary": "s", "lines": [{"label": "20日高値", "price": "highest(high, 20)", "level": 1}]},
+        {"name": "自分のレンジ", "summary": "s", "ranges": [{"label": "上寄り", "low": "close", "high": "close * 1.1", "days": 5}]},
+        {"name": "自分の助言", "summary": "s", "advice": [{"when": "1", "text": "押し目買いの場面です。"},
+                                                          {"when": "1", "text": "様子を見ます。", "direction": "down"}]},
+        {"name": "向きのない助言", "summary": "s", "advice": [{"when": "1", "text": "様子を見ます。"}]}]""")
+
+    def test_become_reasons(self):
+        d = walk(2500)
+        own = self.own()
+        look = ol.read(d, 5, own=own)
+        mine = [r for r in look.used if r.tier == rs.MINE]
+        names = {r.name for r in mine}
+        self.assertIn("自分のレンジ（予想レンジ）", names)
+        self.assertIn("自分の助言（助言）", names)
+        self.assertNotIn("向きのない助言（助言）", names)
+        self.assertEqual(next(r for r in mine if r.name.startswith("自分のレンジ")).direction, an.UP)
+        self.assertEqual(next(r for r in mine if r.name.startswith("自分の助言")).direction, an.UP)  # 最初に出た助言
+        self.assertLessEqual(sum(r.weight for r in mine), rs.SHARES[rs.MINE] + 1e-9)
+        self.assertEqual(look.stages[-1][0], "登録した手法も見ると")
+        html = ol.to_html(look, [], d, 0, 5)
+        self.assertIn("登録した手法", html)
+        plain = ol.read(d, 5)
+        self.assertFalse(any(r.tier == rs.MINE for r in plain.used))
+        self.assertEqual(len(plain.stages), 3)
+
+    def test_line_touch(self):
+        from kabutrainer import technique as tq
+        d = walk(300)
+        t = tq.read('{"name": "上の線", "summary": "s", "lines": [{"label": "線", "price": "close * 1.001"}]}')
+        f = tq.findings(t, d)
+        crossed = d.close[-2] > d.close[-1] * 1.001     # 前の日が線より上なら、線を割ったと見る
+        self.assertEqual((len(f), f[0].direction, f[0].near), (1, an.DOWN, not crossed))
+        t = tq.read('{"name": "抜けた線", "summary": "s", "lines": [{"label": "線", "price": "(close + ago(close, 1)) / 2"}]}')
+        f = tq.findings(t, d)
+        side = 1 if d.close[-1] > d.close[-2] else -1
+        self.assertEqual((f[0].direction, f[0].near), (side, False))
+
+    def test_bad_direction(self):
+        from kabutrainer import technique as tq
+        from kabutrainer.formula import FormulaError
+        with self.assertRaises(FormulaError):
+            tq.read('{"name": "x", "summary": "s", "advice": [{"text": "t", "direction": "sideways"}]}')
+
+    def test_own_techniques_not_built(self):
+        """利用者が読み込んだ手法は、アプリ（リポジトリとインストーラー）に入れない。"""
+        from kabutrainer import technique as tq
+        self.assertFalse(any(t.own for t in tq.BUILT_IN))
+        root = Path(__file__).resolve().parent.parent
+        self.assertFalse(list(root.glob("**/techniques*.json")))
+        self.assertIn("techniques*.json", (root / ".gitignore").read_text())
