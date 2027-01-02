@@ -12,7 +12,7 @@ from kabutrainer import mac_app
 class MacAppTest(unittest.TestCase):
     def test_bundle_is_built_and_rebuilt_only_when_changed(self):
         with tempfile.TemporaryDirectory() as d:
-            app = Path(d) / "Applications" / "株取引練習アプリ.app"
+            app = Path(d) / "Applications" / "CAST.app"
             root = Path(d) / "フォルダ 名前"
             self.assertTrue(mac_app.ensure(root, "/usr/bin/python3", Path(d) / "launch.log", app))
             info = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
@@ -24,6 +24,19 @@ class MacAppTest(unittest.TestCase):
             self.assertEqual(subprocess.run(["bash", "-n", str(launch)]).returncode, 0)
             self.assertIn("'" + str(root) + "'", launch.read_text())
             self.assertFalse(mac_app.ensure(root, "/usr/bin/python3", Path(d) / "launch.log", app))
+
+    def test_old_name_is_removed_only_if_ours(self):
+        with tempfile.TemporaryDirectory() as d:
+            apps = Path(d)
+            mac_app.ensure(apps, "python3", apps / "log", apps / "株取引練習アプリ.app")
+            mac_app.ensure(apps, "python3", apps / "log", apps / "CAST.app")
+            self.assertFalse((apps / "株取引練習アプリ.app").exists())
+            self.assertTrue((apps / "CAST.app" / "Contents" / "MacOS" / "launch").exists())
+            other = apps / "株取引練習アプリ.app" / "Contents"
+            other.mkdir(parents=True)
+            (other / "Info.plist").write_bytes(b"not ours")
+            mac_app.ensure(apps, "python3", apps / "log", apps / "CAST.app")
+            self.assertTrue(other.exists())
 
     def test_missing_folder_shows_message_and_fails(self):
         with tempfile.TemporaryDirectory() as d:

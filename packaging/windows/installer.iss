@@ -2,16 +2,20 @@
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
-#define AppTitle "株取引練習アプリ"
+#define AppTitle "CAST"
+#define OldTitle "株取引練習アプリ"
 
 [Setup]
 AppId={{6B1D2C0E-5B0B-4C58-9C1D-3E9C4F2A7D10}
 AppName={#AppTitle}
 AppVersion={#AppVersion}
 AppVerName={#AppTitle} {#AppVersion}
+AppComments=Chart Analysis & Simulation Trainer（分析と模擬売買の道場）
 AppPublisher=KabuTrainer
 DefaultDirName={localappdata}\Programs\KabuTrainer
 DefaultGroupName={#AppTitle}
+; 名前を変えたので、前の版のスタートメニューの場所を引き継がない
+UsePreviousGroup=no
 ; 管理者の権限を求めず、今の利用者だけに入れる
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -31,7 +35,7 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 OutputDir=..\..\dist
-OutputBaseFilename=KabuTrainer-Setup
+OutputBaseFilename=CAST-Setup
 
 [Languages]
 Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
@@ -39,6 +43,9 @@ Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 [InstallDelete]
 ; 前の版の部品が混ざらないようにする。利用者のデータはこのフォルダにはない
 Type: filesandordirs; Name: "{app}\_internal"
+; 前の名前（株取引練習アプリ）のショートカットが二重に残らないようにする
+Type: filesandordirs; Name: "{userprograms}\{#OldTitle}"
+Type: files; Name: "{userdesktop}\{#OldTitle}.lnk"
 
 [Files]
 Source: "..\..\dist\KabuTrainer\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

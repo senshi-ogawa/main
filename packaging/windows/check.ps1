@@ -4,11 +4,11 @@ $out = Join-Path $PWD "check"
 New-Item -ItemType Directory -Force $out | Out-Null
 $app = "$env:LOCALAPPDATA\Programs\KabuTrainer"
 $data = "$env:LOCALAPPDATA\KabuTrainer"
-$menu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\株取引練習アプリ"
+$menu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\CAST"
 
 function Need($ok, $what) { if (-not $ok) { throw "だめ: $what" } else { Write-Host "OK: $what" } }
 function Registered {
-    Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" | Where-Object DisplayName -like "株取引練習アプリ*"
+    Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" | Where-Object DisplayName -like "CAST*"
 }
 function Shot($name) {
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -19,7 +19,7 @@ function Shot($name) {
 }
 
 # 利用者と同じように、何も付けずに起動する。質問なしで入り、アプリが開くはず
-Start-Process "dist\KabuTrainer-Setup.exe"
+Start-Process "dist\CAST-Setup.exe"
 $window = $null
 foreach ($n in 1..180) {
     Start-Sleep 1
@@ -30,10 +30,10 @@ if (-not $window) { Shot "stuck.png" }
 Need $window "ダブルクリックだけで入り、アプリが開く（$n 秒、画面の題は $($window.MainWindowTitle)）"
 Start-Sleep 8
 Shot "first-start.png"
-Need (-not (Get-Process KabuTrainer-Setup -ErrorAction SilentlyContinue)) "インストーラーは終わっている"
+Need (-not (Get-Process CAST-Setup -ErrorAction SilentlyContinue)) "インストーラーは終わっている"
 Need (Registered) "「設定」のアプリの一覧に出る"
 Need (Test-Path "$menu\アンインストール.lnk") "スタートメニューにアンインストールがある"
-Need (Test-Path "$([Environment]::GetFolderPath('Desktop'))\株取引練習アプリ.lnk") "デスクトップにアイコンがある"
+Need (Test-Path "$([Environment]::GetFolderPath('Desktop'))\CAST.lnk") "デスクトップにアイコンがある"
 Need (Test-Path "$data\prices.sqlite3") "利用者のデータは別のフォルダに作る"
 Get-Process KabuTrainer*, KabuTrainerWorker* -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep 2
@@ -49,7 +49,7 @@ Write-Host "株価の取得の終了コード: $LASTEXITCODE"
 
 # 上書きで入れ直しても、データは残る
 Set-Content "$data\mark.txt" "x"
-Start-Process "dist\KabuTrainer-Setup.exe" -ArgumentList "/VERYSILENT" -Wait
+Start-Process "dist\CAST-Setup.exe" -ArgumentList "/VERYSILENT" -Wait
 Need ((Test-Path "$data\mark.txt") -and (Test-Path "$app\KabuTrainer.exe")) "上書きで入れ直せて、データが残る"
 
 Start-Process "$app\unins000.exe" -ArgumentList "/VERYSILENT" -Wait
