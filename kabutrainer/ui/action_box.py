@@ -46,12 +46,13 @@ def _button(text: str, slot=None, height: int = 34) -> QtWidgets.QPushButton:
 
 
 class Holdings(QtWidgets.QScrollArea):
-    """保有中の建玉の一覧。入りきらないときは字を小さくし、次に1件を1行にまとめる。
+    """保有中の建玉の一覧。入りきらないときは字を小さくし、次に1件を1行にまとめ、行の間を詰める。
 
     それでも入らなければ、その旨を出して、中で上下に動かせるようにする。
     """
 
-    SIZES = ((22, False), (18, False), (15, False), (15, True))  # (株数と損益の字の大きさ, 1行にまとめるか)
+    # (株数と損益の字の大きさ, 1行にまとめるか)。最後は行の間も詰める
+    SIZES = ((22, False), (18, False), (15, False), (15, True), (13, True))
 
     def __init__(self) -> None:
         super().__init__()
@@ -78,6 +79,7 @@ class Holdings(QtWidgets.QScrollArea):
 
     def _html(self, size: int, single: bool, more: bool = False) -> str:
         small = max(12, size - 7)
+        gap = 1 if size < 15 else 4
         head = f"<div style='font-size:14px; font-weight:bold; color:#333;'>保有中の建玉" \
                f"{f'：{len(self.lots)}件' if self.lots else '：なし'}{'（上下に動かせます）' if more else ''}</div>"
         rows = ""
@@ -87,11 +89,11 @@ class Holdings(QtWidgets.QScrollArea):
             tone = GAIN if amount > 0 else LOSS if amount < 0 else EVEN
             when = short(date)
             rows += (
-                f"<tr><td style='padding-top:4px; font-size:{size}px; font-weight:800; color:{color};'>"
+                f"<tr><td style='padding-top:{gap}px; font-size:{size}px; font-weight:800; color:{color};'>"
                 f"{side} {qty:,}{self.unit}"
                 + (f"<span style='font-size:{small}px; font-weight:normal; color:#333;'>　{when} {price}</span>"
                    if single else "") + "</td>"
-                f"<td align='right' style='padding-top:4px; font-size:{size}px; font-weight:800; color:{tone};'>"
+                f"<td align='right' style='padding-top:{gap}px; font-size:{size}px; font-weight:800; color:{tone};'>"
                 f"{f'{amount:+,}' if amount else '0'}円</td></tr>")
             rows += "" if single else (
                 f"<tr><td colspan='2' style='font-size:{small}px; color:#333;'>"
