@@ -147,3 +147,28 @@ del TestPracticeScreen
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestStreak(unittest.TestCase):
+    def test_milestone_label_and_reason(self):
+        prices = [100 + (i % 2) for i in range(31)] + [101 + i for i in range(1, 10)]   # 最後に9日続けて上昇
+        f = next(f for n, f in names(prices).items() if n.startswith("終値の連続上昇"))
+        self.assertEqual(f.name, "終値の連続上昇 9日（節目の目安）")
+        self.assertIn("一目均衡表", f.reading)
+        self.assertIn("根拠", f.reading)
+        self.assertEqual(f.direction, an.DOWN)
+
+    def test_between_milestones_and_short(self):
+        down = [200 - (i % 2) for i in range(31)] + [199 - i for i in range(1, 12)]
+        f = next(f for n, f in names(down).items() if n.startswith("終値の連続下落"))
+        self.assertEqual(f.name, "終値の連続下落 11日")
+        self.assertIn("直前の節目の目安は9日", f.reading)
+        short = [100 + (i % 2) for i in range(31)] + [101 + i for i in range(1, 6)]
+        self.assertFalse(any(n.startswith("終値の連続") for n in names(short)))
+
+    def test_reason_row(self):
+        from kabutrainer import reasons
+        up = [100 + (i % 2) for i in range(31)] + [101 + i for i in range(1, 14)]
+        d = chart(up)
+        r = [x for x in reasons.reasons(an.analyze(d, 0, len(d) - 1).findings) if x.name.startswith("終値の連続")]
+        self.assertTrue(r and "押し目" in r[0].why and r[0].near)
