@@ -12,6 +12,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import __version__
 from .. import drawings as dr
+from .. import hourly as hr
 from .. import indicators as ind
 from ..analysis import analyze
 from ..chart_data import PERIODS, ChartData, price_decimals, search_symbols
@@ -59,6 +60,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.process: Optional[QtCore.QProcess] = None   # 全銘柄の更新
         self.refresher: Optional[QtCore.QProcess] = None  # 開いた銘柄の更新
         self._refreshed: set[str] = set()
+        self._unit = "銘柄"
         self._stopping = False
         self._last_line = ""
         self.indicator_file = db.parent / "indicators.json"
@@ -72,6 +74,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setWindowTitle("株取引練習アプリ")
         self.resize(1360, 860)
 
+        saved = self.settings.value("interval")
+        self.interval = saved if saved in hr.NAMES else hr.DAY  # チャートに出す足
         self.chart = ChartView()
         self.chart.indicators = self._load_indicators()
         self.practice = PracticeController(self)
@@ -103,6 +107,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._set_modes(self.settings.value)
         self.documents = PracticeFiles(self)
         self.documents.show_title()
+        if self.practice.session:
+            self.use_interval(self.practice.session.interval)
         self.current = self.practice.symbol()  # 前回の練習の続き
         self.reload()
         (self.chart if self.practice.session else self.search).setFocus()
@@ -393,6 +399,21 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _build_center(self) -> None:
         periods = QtWidgets.QHBoxLayout()
+        self.interval_buttons = {}
+        group = QtWidgets.QButtonGroup(self)
+        for key, name in hr.NAMES.items():
+            button = QtWidgets.QToolButton()
+            button.setText(name)
+            button.setCheckable(True)
+            button.setChecked(key == self.interval)
+            button.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+            button.setStyleSheet("QToolButton:checked { background:#2f6fb0; color:white; font-weight:bold; }")
+            button.clicked.connect(lambda _=False, k=key: self.set_interval(k))
+            group.addButton(button)
+            periods.addWidget(button)
+            self.interval_buttons[key] = button
+        self.interval_buttons[hr.HOUR].setToolTip("1時間に1本の足。まだ取得していない銘柄は、その銘柄の分だけを取得します。")
+        periods.addSpacing(16)
         self.period_buttons = {}
         for name in PERIODS:
             button = QtWidgets.QToolButton()
@@ -415,6 +436,37 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setCentralWidget(main)
 
     # --- チャートの上の操作ボタンと右クリックメニュー ---
+
+    def use_interval(self, interval: str) -> None:
+        """チャートに出す足を決める。表示は変えないので、続けて reload を呼ぶ。"""
+        self.interval = interval
+        self.interval_buttons[interval].setChecked(True)
+        self.settings.setValue("interval", interval)
+
+    def set_interval(self, interval: str) -> None:
+        """日足と1時間足を切り替える。見ていた時期と縦の線は、できるだけそのまま残す。"""
+        if interval == self.interval:
+            return
+        chart = self.chart
+        fx = bool(self.current and self.current.kind == "fx")
+        seen, pinned = None, chart.pinned
+        if chart.data:
+            right = int(chart.price.viewRange()[0][1])
+            seen = chart.data.dates[right] if 0 <= right < len(chart.data) - 1 else None
+        self.use_interval(interval)
+        if self.current is None:
+            return
+        self._show(self.current)
+        if not chart.data:
+            return
+        if pinned is not None:
+            i = hr.find(chart.data.dates, pinned, fx)
+            chart.pinned = None if i is None else chart.data.dates[i]
+            chart._show_pin()
+        i = hr.find(chart.data.dates, seen, fx, True) if seen is not None else None
+        if i is not None:
+            x0, x1 = chart.price.viewRange()[0]
+            chart.price.setXRange(i + 1 - (x1 - x0), i + 1, padding=0)
 
     def resizeEvent(self, ev) -> None:
         super().resizeEvent(ev)
@@ -487,7 +539,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return ask_ai.write(chart.data, f"{symbol.code} {symbol.name}", chart.decimals, chosen, extra, hidden,
                                 numbers, held, method)
 
-        name = f"{symbol.code} {symbol.name} {chart.data.dates[-1]}"
+        name = f"{symbol.code} {symbol.name} {hr.full(chart.data.dates[-1]).replace('/', '-')}"
         return AskAiDialog(default_folder() / "スクリーンショット", name, practicing, chart.shoot, make, self.settings, self)
 
     def toggle_action_box(self) -> None:
@@ -500,7 +552,8 @@ class MainWindow(QtWidgets.QMainWindow):
         practice = self.practice
         menu = QtWidgets.QMenu(self)
         menu.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose)
-        title = menu.addAction(f"{date.year}年{date.month}月{date.day}日（{'月火水木金土日'[date.weekday()]}）")
+        title = menu.addAction(f"{date.year}年{date.month}月{date.day}日（{hr.weekday(date)}）"
+                               + (f"{date.hour}時" if hr.is_hourly(date) else ""))
         title.setEnabled(False)
         menu.addSeparator()
         text = f"分析（選択中の{self.chart.selection_text.split('本')[0]}本）" if self.chart.selection \
@@ -519,7 +572,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.close_analysis()
         result = analyze(self.chart.data, *self.chart.selection)
         title = f"{self.current.code} {self.current.name}"
-        dialog = self.analysis = AnalysisDialog(result, title, self.chart, self, self.stats)
+        dialog = self.analysis = AnalysisDialog(result, title, self.chart, self,
+                                                 None if self.chart.data.hourly else self.stats)
         corner = self.mapToGlobal(QtCore.QPoint(self.width() - dialog.width() - 12, 90))
         dialog.move(corner)  # チャートが隠れないように右側へ
         dialog.show()
@@ -715,7 +769,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def reload(self, keep_width: bool = False) -> None:
         """銘柄一覧と、表示中の銘柄のチャートを読み直す。"""
         self.symbols = self.store.symbols()
-        self.model.quotes = self.store.latest_quotes(self.practice.cutoff())
+        self.model.quotes = self.practice.quotes()
         keep = self.current.symbol if self.current else None
         self._filter(self.search.text())
         if keep is None:
@@ -782,9 +836,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.close_analysis()  # チャートが変わると結果と合わなくなる
         self._show_star()
         cutoff = self.practice.cutoff()
-        data = ChartData.from_bars(self.store.bars(symbol.symbol, end=cutoff))
+        hourly = self.interval == hr.HOUR
+        data = ChartData.from_bars(hr.visible(self.store, symbol.symbol, self.interval, cutoff, symbol.kind == "fx"))
+        self.chart.limit = cutoff if hr.is_hourly(cutoff) else None
         self.chart.set_shapes(self.shape_book.get(symbol.symbol))
-        self.chart.set_notes(*self.practice.notes(symbol), self.practice.memo_mode)
+        self.chart.set_notes(*self.practice.notes(symbol, data.dates), self.practice.memo_mode)
         self.chart.level = self.practice.break_even(symbol)
         self.title.setText("  ".join(
             t for t in (symbol.code, symbol.name, symbol.market, symbol.sector) if t))
@@ -796,12 +852,19 @@ class MainWindow(QtWidgets.QMainWindow):
             self.chart.set_data(None)
         if self.process is None:
             self.status.setText(
-                f"{len(data):,}日分（{'練習日' if cutoff else '最新'} {data.dates[-1]:%Y/%m/%d}）" if data
-                                else "この銘柄の株価データはまだありません")
+                f"{len(data):,}{'本' if hourly else '日分'}（{'練習日' if cutoff else '最新'} {hr.full(data.dates[-1])}）" if data
+                else self._no_data(symbol, cutoff))
             hidden = len(self.chart.shapes) - len(self.chart.shown_shapes)
             if data and hidden:
                 self.status.setText(f"{self.status.text()}　練習日より先に描いた図形{hidden}個は隠しています")
         self._refresh_current()
+
+    def _no_data(self, symbol: Symbol, cutoff) -> str:
+        if self.interval == hr.DAY:
+            return "この銘柄の株価データはまだありません"
+        if cutoff and self.store.last_hour(symbol.symbol):
+            return "この練習日には、まだ1時間足がありません。1時間足は直近の約3年分だけです。「日足」なら見られます。"
+        return "この銘柄の1時間足はまだありません。「株価データの更新」で「1時間足も取得する」に印を付けると取得できます。"
 
     def eventFilter(self, obj, event) -> bool:
         if (obj is self.search and event.type() == QtCore.QEvent.Type.KeyPress
@@ -825,33 +888,51 @@ class MainWindow(QtWidgets.QMainWindow):
         return p
 
     def needs_refresh(self, symbol: Symbol) -> bool:
-        last = self.store.last_date(symbol.symbol)
+        return self._old(self.store.last_date(symbol.symbol))
+
+    @staticmethod
+    def _old(last: Optional[dt.date]) -> bool:
         return last is None or last < last_weekday_before(dt.datetime.now(JST).date())
 
     def _refresh_current(self) -> None:
-        """表示中の銘柄が古ければ、その銘柄だけ取得する。1回の起動で銘柄ごとに1度。"""
+        """表示中の銘柄が古ければ、その銘柄だけ取得する。1回の起動で、銘柄と足の種類ごとに1度。
+
+        練習中は株価を変えない。ただし、まだない1時間足を見ようとしたときは、1時間足だけを取る。
+        """
         s = self.current
-        if (not self.auto_refresh or s is None or self.process is not None
-                or self.refresher is not None or s.symbol in self._refreshed
-                or self.practice.session is not None or not self.needs_refresh(s)):
+        if not self.auto_refresh or s is None:
             return
-        self._refreshed.add(s.symbol)
+        hour = self.store.last_hour(s.symbol)
+        wanted = self.interval == hr.HOUR
+        if self.practice.session is not None:
+            needed, options = wanted and hour is None, ["--hourly-only"]
+        else:
+            needed = self.needs_refresh(s) or (wanted and self._old(hour.date() if hour else None))
+            options = ["--hourly"] if wanted or hour else []
+        key = s.symbol + (self.interval if wanted else "")
+        if self.process is not None or self.refresher is not None or key in self._refreshed or not needed:
+            return
+        self._refreshed.add(key)
         self.refresher = p = self._new_process()
         p.finished.connect(lambda code, _status=None, sym=s.symbol: self._refresh_finished(sym, code))
-        self.status.setText(f"{s.code} を最新にしています…")
+        self.status.setText(f"{s.code} の1時間足を取得しています…" if wanted and hour is None
+                            else f"{s.code} を最新にしています…")
         p.start(*command(["-m", "kabutrainer", "--db", str(self.db),
-                          "update", "--skip-list", "--symbols", s.symbol]))
+                          "update", "--skip-list", "--symbols", s.symbol, *options]))
 
     def _refresh_finished(self, symbol: str, code: int) -> None:
         if self.refresher is not None:
             self.refresher.deleteLater()
             self.refresher = None
-        self.model.quotes = self.store.latest_quotes(self.practice.cutoff())
+        self.model.quotes = self.practice.quotes()
         self.list.viewport().update()
         if self.current and self.current.symbol == symbol:
             self._show(self.current)
             if code != 0:
-                self.status.setText("この銘柄を最新にできませんでした。保存済みのデータを表示しています。")
+                self.status.setText("この銘柄を最新にできませんでした。保存済みのデータを表示しています。" if self.chart.data
+                                    else "この銘柄のデータを取得できませんでした。接続を確認してください。")
+            elif not self.chart.data and self.interval == hr.HOUR and not self.store.last_hour(symbol):
+                self.status.setText("Yahoo Finance に、この銘柄の1時間足はありませんでした。")
         else:
             self._refresh_current()  # 待っている間に別の銘柄を開いた
 
@@ -922,6 +1003,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._last_line = ""
         self._started = time.monotonic()
         self._first_fetch = not self.store.stored()
+        self._unit = "件" if "--hourly" in args else "銘柄"  # 1時間足は、日足とは別に数える
         self._show_progress(0, 0)
         self.update_button.setText("更新を止める")
         self.status.setText(message)
@@ -952,7 +1034,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         percent = done * 100 // total
         self.progress.setValue(percent)
-        text = f"{percent}%（{done:,}/{total:,}銘柄）"
+        text = f"{percent}%（{done:,}/{total:,}{self._unit}）"
         if done < total and done >= 3:
             spent = time.monotonic() - self._started
             text += f"　残り{duration(spent / done * (total - done))}"
@@ -964,7 +1046,7 @@ class MainWindow(QtWidgets.QMainWindow):
         """取得できた銘柄から、待たずに使えるようにする。"""
         if not self.symbols:
             self.symbols = self.store.symbols()
-        self.model.quotes = self.store.latest_quotes(self.practice.cutoff())
+        self.model.quotes = self.practice.quotes()
         self._filter(self.search.text())
         self.list.viewport().update()
         if self._first_fetch and not self.chart.data and self.model.quotes:

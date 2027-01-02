@@ -12,6 +12,7 @@ from typing import Callable, Dict, List, Sequence, Tuple
 from . import method as md
 from .chart_data import ChartData
 from .data.store import Bar
+from .hourly import shown
 from .position import price_text
 from .practice import Costs, Day, Session
 from . import stall
@@ -137,7 +138,7 @@ def _method_lines(method: Method, book: Rulebook) -> List[str]:
 def _try_lines(n: int, t: Try) -> List[str]:
     s, unit = t.session, "通貨" if t.session.fx else "株"
     result = _yen(t.profit) + ("" if t.end else "（建玉が残っている。最後の終値での計算）")
-    lines = [f"### {n}回目：{s.code} {s.name}　{t.start} 〜 {t.end or s.current}",
+    lines = [f"### {n}回目：{s.code} {s.name}　{shown(t.start)} 〜 {shown(t.end or s.current)}{'　（1時間足）' if s.hourly else ''}",
              f"- 損益: {result}　途中でいちばん悪かった損益: {_yen(t.worst)}",
              f"- 進んだ段階: {t.step} {STEPS[t.step - 1]}　型と違った日: {len(t.off)}日／{len(t.days)}日"]
     if t.stopped:
@@ -146,10 +147,10 @@ def _try_lines(n: int, t: Try) -> List[str]:
         memo = " ".join(d.memo.split())
         if not (d.order or memo or d.date in t.off):
             continue
-        text = f"- {d.date} {d.action}"
+        text = f"- {shown(d.date)} {d.action}"
         if d.order:
             text += f" {abs(d.order):,}{unit}" + (f"（約定せず：{d.rejected}）" if d.rejected
-                                                  else f"（{d.fill_date} に {price_text(s, d.price)} で約定）")
+                                                  else f"（{shown(d.fill_date)} に {price_text(s, d.price)} で約定）")
         if memo:
             text += f"　理由: {memo}"
         if d.date in t.off:
@@ -158,7 +159,7 @@ def _try_lines(n: int, t: Try) -> List[str]:
     return lines
 
 
-def write(method: Method, book: Rulebook, sessions: Sequence[Session], bars_of: Callable[[str], Sequence[Bar]],
+def write(method: Method, book: Rulebook, sessions: Sequence[Session], bars_of: Callable[[Session], Sequence[Bar]],
           costs: Costs, rate_for: Callable[[Session], Callable[[dt.date, bool], float]], request: bool = True) -> str:
     """手法の文章。sessions のうち、この型を使ったものだけを集計する。"""
     found: List[Try] = []
@@ -167,13 +168,14 @@ def write(method: Method, book: Rulebook, sessions: Sequence[Session], bars_of: 
     skipped = 0
     for s in used:
         try:
-            one, idle = tries(s, bars_of(s.symbol), costs, method, rate_for(s))
+            one, idle = tries(s, bars_of(s), costs, method, rate_for(s))
         except (KeyError, ValueError):  # 株価やドル円のデータがない
             skipped += 1
             continue
         found += one
         waiting += idle.values()
     found.sort(key=lambda t: (t.session.start, t.start))
+    hourly = sum(t.session.hourly for t in found)
     done, rest = [t for t in found if t.end], [t for t in found if not t.end]
     lines = [REQUEST, "", "---", ""] if request else []
     lines += _method_lines(method, book) + ["", "## 練習の成績"]
@@ -187,7 +189,7 @@ def write(method: Method, book: Rulebook, sessions: Sequence[Session], bars_of: 
             length = sum(len(t.days) for t in done) / len(done)
             lines += [f"- いちばん良い回: {_yen(max(t.profit for t in done))}　"
                       f"いちばん悪い回: {_yen(min(t.profit for t in done))}",
-                      f"- 1回の長さの平均: {length:.1f}営業日",
+                      f"- 1回の長さの平均: {length:.1f}{'本の足' if hourly else '営業日'}",
                       f"- 最後まで型どおりだった回: {_score(kept)}", f"- 型と違う日があった回: {_score(broke)}"]
         if rest:
             lines.append(f"- 建玉が残っている回: {len(rest)}回（今の損益の合計 {_yen(sum(t.profit for t in rest))}。"
@@ -202,6 +204,9 @@ def write(method: Method, book: Rulebook, sessions: Sequence[Session], bars_of: 
         if reasons:
             lines += ["", "### 型と違った動き（多い順）"] + [f"- {r}: {c}日" for r, c in reasons.most_common(10)]
     lines += ["", "## 読むときの注意"]
+    if hourly:
+        lines.append(f"- 1時間足で練習した回が{hourly}回ある。その回は、決まりの「日」を「1時間足の本数」と読み替えて判定し、次の足の始値で約定した。"
+                     "日足の回とは値動きの大きさが違うので、分けて見ること。")
     if found and len(done) < FEW:
         lines.append(f"- 終わった回が{len(done)}回と少ない。この成績だけで、手法の良し悪しは決められない。")
     repeats = sum(any(a.session.symbol == b.session.symbol and a.session.id != b.session.id
@@ -209,9 +214,10 @@ def write(method: Method, book: Rulebook, sessions: Sequence[Session], bars_of: 
                       for b in found[:i]) for i, a in enumerate(found))
     if repeats:
         lines.append(f"- {repeats}回は、前に練習したのと同じ銘柄の同じ時期と重なる。先の値動きを知っていた可能性がある。")
+    back = "1日戻る" if not hourly else "1時間戻る" if hourly == len(found) else "1日戻る・1時間戻る"
     undone = {t.session.id: t.session.undone for t in found if t.session.undone}
     if undone:
-        lines.append(f"- {len(undone)}件の練習で「1日戻る」を合計{sum(undone.values())}回使った。先の値動きを見てから判断し直した可能性がある。")
+        lines.append(f"- {len(undone)}件の練習で「{back}」を合計{sum(undone.values())}回使った。先の値動きを見てから判断し直した可能性がある。")
     if skipped:
         lines.append(f"- 株価のデータがなく、集計に入れられなかった練習が{skipped}件ある。")
     lines += ["- 過去の株価を使った練習の記録で、実際の売買の成績ではない。",

@@ -29,6 +29,9 @@ def check(folder: Path) -> None:
                     bars.append(Bar(day, price, price + 12, price - 12, price + 7 * math.sin(n), 100_000 + 900 * (n % 50)))
                 day += dt.timedelta(days=1)
             store.write_bars(s.symbol, bars)
+            store.write_hours(s.symbol, [
+                Bar(dt.datetime.combine(b.date, dt.time(hour)), b.open + hour - 9, b.open + hour, b.open + hour - 12,
+                    b.open + hour - 8, 9000) for b in bars[-200:] for hour in range(9, 16)])
     app = QtWidgets.QApplication(sys.argv[:1])
     window = MainWindow(db)
     window.documents.ask = lambda message, closing: ("discard", None)
@@ -43,6 +46,14 @@ def check(folder: Path) -> None:
     app.processEvents()
     assert practice.session.account(practice.costs).lots, "買いが約定していない"
     assert window.grab().save(str(folder / "window.png")), "画面を保存できない"
+    window.documents.new()
+    window.set_interval("1h")
+    practice.start(window.chart.data.dates[700], 3_000_000)
+    practice.set_order(1, 100, "open")
+    practice.next_day()
+    app.processEvents()
+    assert practice.session.days[0].fill_date == window.chart.data.dates[-1].isoformat(), "1時間足で約定していない"
+    assert window.grab().save(str(folder / "hourly.png")), "画面を保存できない"
     window.start_stats()
     end = time.monotonic() + 120
     while window.process is not None and time.monotonic() < end:

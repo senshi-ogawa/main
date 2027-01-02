@@ -10,6 +10,7 @@ from ..chart_data import search_symbols
 from ..data import universe as un
 from ..data.store import Symbol
 
+HOURLY_MB = (0.3, 1.0)  # 1時間足の大きさの実測。株と為替
 SECONDS_EACH = 1.0   # 1銘柄にかかる時間の実測 (3,122銘柄の中央値)
 ROLE = QtCore.Qt.ItemDataRole.UserRole
 NOTICE = ("株価は Yahoo Finance から、yfinance という非公式の方法で取得します。個人の練習用に使い、"
@@ -124,6 +125,10 @@ class FetchDialog(QtWidgets.QDialog):
         self.fx = QtWidgets.QCheckBox(f"為替（米ドル/円など{len(un.FX_PAIRS)}ペア）も取得する")
         self.fx.toggled.connect(self._changed)
         layout.addWidget(self.fx)
+        self.hourly = QtWidgets.QCheckBox("1時間足も取得する（直近の約3年分）")
+        self.hourly.setToolTip("付けなくても、チャートで「1時間足」を押すと、その銘柄の分だけを取得します。")
+        self.hourly.toggled.connect(self._changed)
+        layout.addWidget(self.hourly)
         self.amount = QtWidgets.QLabel()
         font = self.amount.font()
         font.setBold(True)
@@ -149,6 +154,7 @@ class FetchDialog(QtWidgets.QDialog):
             mode = un.STORED if self.stored else un.LARGE
         self.modes[un.STORED].setEnabled(bool(self.stored))
         self.fx.setChecked(bool(choice.get("fx", True)))
+        self.hourly.setChecked(bool(choice.get("hourly", False)))
         self.modes[mode].setChecked(True)
 
     def set_symbols(self, symbols: Sequence[Symbol], loading: bool = True) -> None:
@@ -185,7 +191,8 @@ class FetchDialog(QtWidgets.QDialog):
 
     def choice(self) -> dict:
         """次に開いたときのために覚える内容。"""
-        return {"mode": self.mode, "fx": self.fx.isChecked(), un.SECTOR: self.sectors.values(),
+        return {"mode": self.mode, "fx": self.fx.isChecked(), "hourly": self.hourly.isChecked(),
+                un.SECTOR: self.sectors.values(),
                 un.MARKET: self.markets.values(), un.PICK: sorted(self.chosen)}
 
     def targets(self) -> List[str]:
@@ -194,12 +201,13 @@ class FetchDialog(QtWidgets.QDialog):
 
     def arguments(self) -> List[str]:
         """update コマンドに渡す引数。"""
+        hourly = ["--hourly"] if self.hourly.isChecked() else []
         if self.mode == un.PICK:
-            return ["--symbols", ",".join(self.targets())]
+            return ["--symbols", ",".join(self.targets())] + hourly
         out = ["--mode", self.mode]
         if self.mode in (un.SECTOR, un.MARKET):
             out += ["--values", ",".join(self.choice()[self.mode])]
-        return out + (["--fx"] if self.fx.isChecked() else [])
+        return out + (["--fx"] if self.fx.isChecked() else []) + hourly
 
     def _changed(self, *_args) -> None:
         if not hasattr(self, "chosen"):
@@ -216,7 +224,11 @@ class FetchDialog(QtWidgets.QDialog):
         else:
             picked = un.select(self.symbols, self.stored, mode, self.choice().get(mode, ()))
             count = len(self.targets()) if picked else 0
-        text = f"{count:,}銘柄、{duration(count * SECONDS_EACH)}" if count else "銘柄を選んでください"
+        text = f"{count:,}銘柄、{duration(count * SECONDS_EACH * (2 if self.hourly.isChecked() else 1))}" if count else "銘柄を選んでください"
+        if count and self.hourly.isChecked():
+            pairs = min(count, len(un.FX_PAIRS)) if self.fx.isChecked() else 0
+            size = (count - pairs) * HOURLY_MB[0] + pairs * HOURLY_MB[1]
+            text += f"（1時間足の保存に約{size / 1000:.1f}GB）" if size >= 1000 else f"（1時間足の保存に約{max(1, round(size))}MB）"
         if not self.stocks:
             text += "　（銘柄一覧を読み込んでいます…）" if self.loading else \
                 "　（銘柄一覧を読み込めませんでした。接続を確認してください）"

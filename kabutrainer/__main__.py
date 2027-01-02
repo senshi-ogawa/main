@@ -6,6 +6,7 @@
     python -m kabutrainer update --mode large --fx    大型株100銘柄と為替だけ
     python -m kabutrainer update --mode sector --values 化学,機械
     python -m kabutrainer update --symbols 7203.T,USDJPY=X
+    python -m kabutrainer update --symbols 7203.T --hourly    日足と、1時間足（約3年分）
     python -m kabutrainer stats             「分析」の手法の過去の成績を集計する
     python -m kabutrainer status            保存済みデータの状況を表示する
 """
@@ -76,14 +77,34 @@ def cmd_update(args: argparse.Namespace) -> int:
             targets = targets[: args.limit]
 
         _print(f"{len(targets)}銘柄の株価を更新します。")
-        r = update_prices(store, targets, YahooDownloader(), progress=_print,
-                          counted=_counter(args))
-        _print("")
-        _print(f"新規 {r.new}、差分更新 {r.updated}、取り直し {r.refetched}、"
-               f"データなし {r.nodata}、エラー {r.errors}（{r.bars_written:,}本の日足を書き込み）")
-        for m in r.messages[-10:]:
-            _print(m)
+        downloader, counter = YahooDownloader(), _counter(args)
+        jobs = len(targets) * (1 if args.hourly_only or not args.hourly else 2)
+        hourly = list(targets) if args.hourly or args.hourly_only else []
+        before = 0
+        if not args.hourly_only:
+            r = update_prices(store, targets, downloader, progress=_print, counted=lambda d, _t: counter(d, jobs))
+            _report(r, "日足")
+            if r.aborted:
+                return 1
+            # 株式分割で日足が変わった銘柄は、1時間足も合わせ直さないと、値段が食い違う
+            have = store.stored_hours() if r.adjusted else set()
+            hourly += [s for s in r.adjusted if s in have and s not in hourly]
+            before = len(targets)
+        if hourly:
+            _print(f"{len(hourly)}銘柄の1時間足を更新します。")
+            total = before + len(hourly)
+            r = update_prices(store, hourly, downloader, progress=_print, hourly=True,
+                              counted=lambda d, _t: counter(before + d, total))
+            _report(r, "1時間足")
         return 1 if r.aborted else 0
+
+
+def _report(r, name: str) -> None:
+    _print("")
+    _print(f"新規 {r.new}、差分更新 {r.updated}、取り直し {r.refetched}、"
+           f"データなし {r.nodata}、エラー {r.errors}（{r.bars_written:,}本の{name}を書き込み）")
+    for m in r.messages[-10:]:
+        _print(m)
 
 
 def cmd_stats(args: argparse.Namespace) -> int:
@@ -111,7 +132,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     latest = int_to_date(s["latest"]).isoformat() if s["latest"] else "-"
     size_mb = db.stat().st_size / 1024 / 1024
     _print(f"保存先: {db}（{size_mb:,.0f}MB）")
-    _print(f"銘柄 {s['symbols']}（データあり {s['with_data']}）、日足 {s['bars']:,}本、最新 {latest}")
+    _print(f"銘柄 {s['symbols']}（データあり {s['with_data']}）、日足 {s['bars']:,}本、1時間足 {s['hours']:,}本、最新 {latest}")
     _print(f"データなし {s['nodata']}、エラー {s['errors']}")
     return 0
 
@@ -135,6 +156,8 @@ def main(argv: list[str] | None = None) -> int:
                                       universe.STORED, universe.ALL], help="更新する銘柄の選び方")
     u.add_argument("--values", default="", help="業種か市場の名前をカンマ区切りで（--mode sector / market）")
     u.add_argument("--fx", action="store_true", help="--mode で選んだ銘柄に為替も足す")
+    u.add_argument("--hourly", action="store_true", help="1時間足（約3年分）も取得する")
+    u.add_argument("--hourly-only", action="store_true", help="1時間足だけを取得する")
     u.add_argument("--list-only", action="store_true", help="銘柄一覧だけを取得する")
     u.set_defaults(func=cmd_update)
 

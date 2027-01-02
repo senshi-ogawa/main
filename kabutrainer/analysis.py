@@ -12,6 +12,7 @@ import numpy as np
 
 from . import indicators as ind
 from .chart_data import ChartData
+from .hourly import full, short as day_text
 
 ANALYSIS_VERSION = 1   # 判定の式や基準を変えたら上げる (過去の成績の集計をやり直す目印)
 UP, DOWN, FLAT = 1, -1, 0
@@ -253,7 +254,7 @@ def _averages(d: ChartData, first: int, last: int) -> List[Finding]:
             out.append(Finding(
                 AVERAGE, f"{'ゴールデンクロス' if side > 0 else 'デッドクロス'}（{label}）",
                 _recent(i, first, last), side,
-                f"{d.dates[i]:%m/%d} に短い線が長い線を{'上' if side > 0 else '下'}に抜けました。"
+                f"{day_text(d.dates[i])} に短い線が長い線を{'上' if side > 0 else '下'}に抜けました。"
                 f"{'上げ' if side > 0 else '下げ'}への転換の目安とされます。",
                 "長い線の向きも同じか（逆向きなら、だましが多いとされます）。",
                 [(k, float(short[k])) for k in range(max(first, i - 8), min(last, i + 8) + 1)
@@ -336,7 +337,7 @@ def _oscillators(d: ChartData, first: int, last: int, piv, recent: int) -> List[
         out.append(Finding(
             OSCILLATOR, f"MACDの{'買い' if side > 0 else '売り'}サイン（シグナルとの交差）",
             _recent(i, recent, last), side,
-            f"{d.dates[i]:%m/%d} にMACDがシグナルを{'上' if side > 0 else '下'}に抜けました。",
+            f"{day_text(d.dates[i])} にMACDがシグナルを{'上' if side > 0 else '下'}に抜けました。",
             f"0より{'下' if line[i] < 0 else '上'}での交差です。"
             "買いは0より下、売りは0より上で出たものが重視されるとされます。",
             [(i, float(c[i]))]))
@@ -449,7 +450,7 @@ def _candles(d: ChartData, first: int, last: int) -> List[Finding]:
                     "窓は後で埋められることが多いという見方があります。")
     out = []
     for finding, times, i in found.values():
-        finding.reading = f"{d.dates[i]:%m/%d}" + (f"（期間中{times}回、最後のもの）" if times > 1 else "") \
+        finding.reading = f"{day_text(d.dates[i])}" + (f"（期間中{times}回、最後のもの）" if times > 1 else "") \
             + f"：{finding.reading}"
         finding.score = int(round(finding.score * (0.8 + 0.2 * (i - first) / max(1, last - first))))
         out.append(finding)
@@ -498,7 +499,7 @@ def _levels(d: ChartData, first: int, last: int, height: float) -> List[Finding]
                 up = d.close[i] >= d.close[i - 1]
                 out.append(Finding(
                     LEVEL, "出来高の急増", _score(0.4 + ratio / 12), UP if up else DOWN,
-                    f"{d.dates[i]:%m/%d} の出来高は直前25日の平均の{ratio:.1f}倍で、価格は"
+                    f"{day_text(d.dates[i])} の出来高は直前25日の平均の{ratio:.1f}倍で、価格は"
                     f"{'上がり' if up else '下がり'}ました。注目が集まった日です。",
                     "高値圏での急増は天井、安値圏での急増は底のサインとされることもあります。",
                     [(i, float(d.close[i]))]))
@@ -558,7 +559,7 @@ def summary(result: Result) -> str:
 
 def as_text(result: Result, title: str, dates: Sequence, stats=None) -> str:
     """メモやAIに貼り付けるための文章。"""
-    lines = [f"{title}　{dates[result.first]} 〜 {dates[result.last]}（{result.last - result.first + 1}本）の分析",
+    lines = [f"{title}　{full(dates[result.first])} 〜 {full(dates[result.last])}（{result.last - result.first + 1}本）の分析",
              summary(result)]
     for f in result.findings:
         arrow = {UP: "上向き", DOWN: "下向き", FLAT: "中立"}[f.direction]

@@ -50,7 +50,7 @@ class TestQuestion(unittest.TestCase):
         self.assertIn("59日前,", out)
         self.assertIn("最新,", out)
         self.assertIn("買いの損を売りで取り戻す", out)
-        self.assertIn("2026-01-06", ask_ai.holdings(s, pr.Costs(), 1011, 1.0, False))
+        self.assertIn("2026/01/06", ask_ai.holdings(s, pr.Costs(), 1011, 1.0, False))
 
 
 class TestAskScreen(TestPracticeScreen):

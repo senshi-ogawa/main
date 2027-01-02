@@ -20,6 +20,7 @@ from .. import position as ps
 from .. import practice as pr
 from .. import rules as rl
 from .. import stall
+from .. import hourly as hr
 from .. import technique as tq
 from ..chart_data import ChartData
 from ..data.store import Symbol
@@ -89,8 +90,12 @@ class PracticeController(QtCore.QObject):
     def active(self) -> bool:
         return self.session is not None and not self.session.ended
 
+    def quotes(self) -> dict:
+        s = self.session
+        return hr.quotes(self.store, self.cutoff(), s.symbol if s else "", bool(s and s.fx))
+
     def cutoff(self) -> Optional[dt.date]:
-        """これより先の株価を見せない日。終了した取引を開いている間も同じ。"""
+        """これより先の株価を見せない日 (1時間足の練習では、終わった足の時刻)。終了した取引を開いている間も同じ。"""
         return self.session.current_date if self.session else None
 
     def symbol(self) -> Optional[Symbol]:
@@ -98,6 +103,18 @@ class PracticeController(QtCore.QObject):
             return None
         return next((s for s in self.store.symbols(active_only=False)
                      if s.symbol == self.session.symbol), None)
+
+    def bars(self, session: pr.Session, upto: bool = True) -> list:
+        """練習で使う足。upto なら練習日まで。"""
+        end = session.current_date if upto else None
+        return self.store.hours(session.symbol, end=end) if session.hourly else self.store.bars(session.symbol, end=end)
+
+    @property
+    def hourly(self) -> bool:
+        return self.session is not None and self.session.hourly
+
+    def words(self, text: str) -> str:
+        return hr.words(text, self.hourly)
 
     def rate_for(self, session):
         return lambda date, opening=False: self.rate(date, opening, session.symbol)
@@ -107,8 +124,16 @@ class PracticeController(QtCore.QObject):
         symbol = symbol or self.session.symbol
         if not symbol.endswith("=X") or symbol.endswith("JPY=X"):
             return 1.0
+        before = date - dt.timedelta(days=5 if hr.is_hourly(date) else 14)
         try:
-            bars = self.store.bars("USDJPY=X", start=date - dt.timedelta(days=14), end=date)
+            if hr.is_hourly(date):
+                hours = self.store.hours("USDJPY=X", start=before, end=date)
+                if hours:
+                    return hours[-1].open if opening and hours[-1].date == date else hours[-1].close
+                last = hr.day_of(date, True) - dt.timedelta(days=1)  # 今日の日足には、先の値が入っている
+                bars, opening = self.store.bars("USDJPY=X", start=before.date(), end=last), False
+            else:
+                bars = self.store.bars("USDJPY=X", start=before, end=date)
         except KeyError:
             bars = []
         if not bars:
@@ -121,14 +146,24 @@ class PracticeController(QtCore.QObject):
         symbol = self.window.current
         if symbol is None:
             raise ValueError("銘柄を選んでください。")
-        bars = self.store.bars(symbol.symbol)
+        interval = self.window.interval
+        if interval == hr.HOUR:
+            bars = self.store.hours(symbol.symbol)
+            if not hr.is_hourly(date):
+                date = hr.start_of_day(date, symbol.kind == "fx")
+            if not bars:
+                raise ValueError("この銘柄の1時間足がまだありません。取得が終わってから、もう一度試してください。")
+            if date < bars[0].date - dt.timedelta(days=7):
+                raise ValueError(f"1時間足は {hr.full(bars[0].date)} からです。それより後の日を選んでください。")
+        else:
+            bars = self.store.bars(symbol.symbol)
         first = next((b for b in bars if b.date >= date), None)
         if first is None or first.date == bars[-1].date:
-            raise ValueError("その日から先の株価データがありません。もっと前の日を選んでください。")
+            raise ValueError("そこから先の株価データがありません。もっと前を選んでください。")
         self.rate(first.date, symbol=symbol.symbol)
         day = first.date.isoformat()
         session = pr.Session(symbol.symbol, symbol.code, symbol.name, symbol.kind, symbol.unit,
-                             start=day, current=day, method=self.book.method)
+                             start=day, current=day, method=self.book.method, interval=interval)
         session.deposit(amount)
         self.files.save(session)
         self._open(session, keep_width)
@@ -136,6 +171,8 @@ class PracticeController(QtCore.QObject):
     def _open(self, session: Optional[pr.Session], keep_width: bool = False) -> None:
         self.session = session
         self.files.set_current(session)
+        if session is not None:
+            self.window.use_interval(session.interval)
         self.order_side, self.order_lots, self.order_mode = 0, None, ""
         self.panel.quantity.setValue(0)
         self.panel.memo.clear()
@@ -193,8 +230,8 @@ class PracticeController(QtCore.QObject):
         return sign * qty * ((price - cost) * rate if self.session.fx else price * rate - cost * cost_rate)
 
     def latest_price(self) -> tuple:
-        """練習日の終値と、円への換算。"""
-        last = self.store.bars(self.session.symbol, end=self.session.current_date)[-1]
+        """練習日 (1時間足なら、今の足) の終値と、円への換算。"""
+        last = self.bars(self.session)[-1]
         return last.close, self.rate(last.date)
 
     def _quantity_changed(self) -> None:
@@ -232,7 +269,7 @@ class PracticeController(QtCore.QObject):
         """練習日の終値で計算して、資金が足りなければ知らせる文。足りれば空。"""
         price, rate = self.latest_price()
         lack = self.session.shortage(side * qty, mode, price, rate, self.costs)
-        return self._funds_text(side, lack, "今日の終値で計算") if lack else ""
+        return self._funds_text(side, lack, self.words("今日の終値で計算")) if lack else ""
 
     def _order_warning(self) -> tuple:
         """入力中の注文の (見出し, 説明)。問題がなければ空。"""
@@ -273,10 +310,10 @@ class PracticeController(QtCore.QObject):
         if ordered:
             text += "通貨" if self.session.fx else "株"
         if qty and self.order_lots:
-            text += "（" + "、".join(f"{d[5:].replace('-', '/')}分 {q:,}" for d, q in self.order_lots) + "）"
+            text += "（" + "、".join(f"{hr.short(d)}分 {q:,}" for d, q in self.order_lots) + "）"
         when = self._fill_time() if ordered else ""
         self.panel.order_label.setText(f"{when}\n{text}" if when else f"→ {text}")
-        self.window.action_box.order.setText(f"{when}\n{text}" if when else f"次の日：{text}")
+        self.window.action_box.order.setText(f"{when}\n{text}" if when else self.words(f"次の日：{text}"))
         self.window.action_box.fit()
         self._show_rule_check()
         self._show_position()
@@ -308,7 +345,7 @@ class PracticeController(QtCore.QObject):
             order = self.order_side * self.panel.quantity.value()
             if order and not self._order_warning():
                 after = ps.preview(s, order, self.order_mode, self.order_lots, *self.latest_price(), self.costs)
-            bars = self.store.bars(s.symbol, end=s.current_date)
+            bars = self.bars(s)
             close = np.array([b.close for b in bars[-25:]])
             facts = [f"{n}日線より{'上' if close[-1] > line else '下' if close[-1] < line else '同じ'}"
                      for n in (5, 25) if len(close) >= n for line in [ind.sma(close, n)[-1]]]
@@ -323,8 +360,8 @@ class PracticeController(QtCore.QObject):
                 method = md.to_html(chosen, result, order, "通貨" if s.fx else "株", self.show_advice)
         if self.method_days:
             kept = sum(not broken for broken in self.method_days.values())
-            note += f"{'<br>' if note else ''}型どおりだった日：{len(self.method_days)}日のうち{kept}日"
-        self.panel.position.setText(ps.to_html(s, view, after, note, method, self.show_advice))
+            note += f"{'<br>' if note else ''}型どおりだった日：{len(self.method_days)}{'本' if s.hourly else '日'}のうち{kept}{'本' if s.hourly else '日'}"
+        self.panel.position.setText(self.words(ps.to_html(s, view, after, note, method, self.show_advice)))
 
     def toggle_advice(self) -> None:
         self.set_show_advice(not self.show_advice)
@@ -350,7 +387,7 @@ class PracticeController(QtCore.QObject):
             label.setText("表示する手法が選ばれていません。「手法を選ぶ・読み込む」から選べます。")
         else:
             result = tq.run(self.library.active(), data, decimals)
-            label.setText(tq.to_html(result, data, decimals))
+            label.setText(hr.words(tq.to_html(result, data, decimals), data.hourly))
             return (tq.gathered(result.lines, tq.near_width(data)),
                     [(r.low, r.high, r.days) for r in result.ranges])
         return [], []
@@ -388,7 +425,7 @@ class PracticeController(QtCore.QObject):
             self.save_book()
 
     def method_text(self, method: rl.Method, request: bool) -> str:
-        return mt.write(method, self.book, self.files.load_all(), self.store.bars, self.costs, self.rate_for, request)
+        return mt.write(method, self.book, self.files.load_all(), lambda s: self.bars(s, False), self.costs, self.rate_for, request)
 
     def show_method_text(self) -> None:
         if not self.book.methods:
@@ -399,12 +436,16 @@ class PracticeController(QtCore.QObject):
     def _fill_time(self) -> str:
         """注文が約定する時。日付だけを見せ、先の株価は見せない。"""
         today = self.session.current_date
-        day = next((b.date for b in self.store.bars(self.session.symbol, start=today) if b.date > today), None)
-        return f"次の日（{day.month}/{day.day} {'月火水木金土日'[day.weekday()]}）の始値で" if day else "次の日の始値で"
+        load = self.store.hours if self.hourly else self.store.bars
+        day = next((b.date for b in load(self.session.symbol, start=today) if b.date > today), None)
+        if day is None:
+            return self.words("次の日の始値で")
+        return f"次の{'足' if self.hourly else '日'}（{day.month}/{day.day} {hr.weekday(day)}" \
+               + (f" {day.hour}時" if self.hourly else "") + "）の始値で"
 
     def _judge(self, pending: Optional[int] = None, mode: str = "") -> dict:
         s = self.session
-        bars = self.store.bars(s.symbol, end=s.current_date)
+        bars = self.bars(s)
         return pr.judge(s, bars, self.costs, self.book, pending, self.rate, mode)
 
     def _show_rule_check(self) -> None:
@@ -420,20 +461,21 @@ class PracticeController(QtCore.QObject):
             label.clear()
             label.setToolTip("")
             return
-        full = f"{rl.NG}：{'／'.join(broken)}" if broken else rl.OK
+        full = self.words(f"{rl.NG}：{'／'.join(broken)}") if broken else rl.OK
         short = "✕" if broken else "○"
         label.setText(full if self.rule_mode == "表示" else short)
         label.setToolTip(full)
         label.setStyleSheet(f"color: {'#c0392b' if broken else '#2c7a4b'}")
 
-    def advance(self) -> pr.Day:
-        """今の入力で翌日へ進む。誤りは ValueError。"""
+    def advance(self, bars: Optional[list] = None) -> pr.Day:
+        """今の入力で次の日 (1時間足なら次の足) へ進む。誤りは ValueError。bars は読み込み済みの全部の足。"""
         if not self.active:
             raise ValueError("練習を始めてください。")
         qty = self.panel.quantity.value()
         if qty and not self.order_side:
             raise ValueError("「買い」か「売り」を選んでください。")
-        bars = self.store.bars(self.session.symbol)
+        if bars is None:
+            bars = self.bars(self.session, False)
         day = self.session.advance(bars, self.order_side * qty, self.panel.memo.text(),
                                    self.costs, self.rate, self.order_lots, self.order_mode)
         self.files.save(self.session)
@@ -477,12 +519,14 @@ class PracticeController(QtCore.QObject):
         self.window.reload(keep_width=bool(same))
 
     def jump(self, date: dt.date) -> int:
-        """date まで進む。途中の日は「何もしない」。進んだ日数を返す。"""
+        """date まで進む。途中は「何もしない」。進んだ足の数を返す。"""
         count = 0
-        bars = self.store.bars(self.session.symbol) if self.active else []
-        last = next((b.date for b in reversed(bars) if b.date <= date), None)
-        while last and self.session.current_date < last:
-            self.advance()
+        bars = self.bars(self.session, False) if self.active else []
+        end = hr.end_of_day(date, self.session.fx) if self.hourly else date
+        bars = [b for b in bars if self.session.current_date < b.date <= end]
+        while bars:
+            self.advance(bars)
+            bars.pop(0)
             count += 1
         self.window.current = self.symbol()
         self.window.reload()
@@ -496,7 +540,7 @@ class PracticeController(QtCore.QObject):
         self.window.action_box.recheck()
 
     def end(self) -> None:
-        last = self.store.bars(self.session.symbol, end=self.session.current_date)[-1]
+        last = self.bars(self.session)[-1]
         self.session.finish(last.close, self.rate(last.date))
         self.files.save(self.session)
         self.clear_order()
@@ -509,15 +553,33 @@ class PracticeController(QtCore.QObject):
 
     # --- 画面の表示 ---
 
-    def notes(self, symbol: Symbol):
+    def notes(self, symbol: Symbol, dates: list):
+        """売買の印と理由メモを付ける足。dates はチャートの足で、練習と違う種類の足でもよい。"""
         s = self.session
         if s is None or symbol.symbol != s.symbol:
             return [], []
-        date = dt.date.fromisoformat
-        marks = [(date(d.fill_date), 1 if d.order > 0 else -1)
-                 for d in s.days if d.order and not d.rejected]
-        memos = [(date(d.date), d.memo) for d in s.days if d.memo]
+
+        def spot(text: str, last: bool) -> list:
+            i = hr.find(dates, hr.parse(text), s.fx, last)
+            return [] if i is None else [dates[i]]
+
+        marks = [(t, 1 if d.order > 0 else -1)
+                 for d in s.days if d.order and not d.rejected for t in spot(d.fill_date, False)]
+        memos = [(t, d.memo) for d in s.days if d.memo for t in spot(d.date, True)]
         return marks, memos
+
+    _step_name = "1日"
+
+    def _name_steps(self) -> None:
+        """進むボタンの文字を、練習の足に合わせる。"""
+        one, box = "1時間" if self.hourly else "1日", self.window.action_box.buttons
+        box["back"].setText(f"◀ {one}戻る")
+        box["next"].setText(f"{one}進める ▶")
+        self.panel.next.setText("次の1時間へ (→)" if self.hourly else "次の日へ (→)")
+        self.window.ribbon.buttons["次の日へ →"].setText("次の1時間へ →" if self.hourly else "次の日へ →")
+        if one != self._step_name:  # 利用者が変えた幅を、進むたびに戻さない
+            self._step_name = one
+            self.panel.history.setColumnWidth(0, 104 if self.hourly else 68)
 
     def refresh(self) -> None:
         p, s = self.panel, self.session
@@ -526,6 +588,7 @@ class PracticeController(QtCore.QObject):
         p.history.clear()
         self.method_days = {}
         self._show_methods()
+        self._name_steps()
         if s is None:
             p.rule_label.clear()
             p.summary.setText("始めたい日のローソク足を右クリックして「ここを練習開始日とする」を選んでください。")
@@ -538,15 +601,16 @@ class PracticeController(QtCore.QObject):
             self.window.chart.set_level(None)
             return
         a = s.account(self.costs)
-        bars = self.store.bars(s.symbol, end=s.current_date)
+        bars = self.bars(s)
         price = s.final_price if s.ended else bars[-1].close
         rate = s.final_rate if s.ended else self.rate(bars[-1].date)
         profit = s.profit(price, rate, self.costs)
-        head = f"{s.code} {s.name}：" + (f"{s.ended} に終了しました" if s.ended else "練習中")
+        head = f"{s.code} {s.name}：" + (f"{hr.full(s.ended)} に終了しました" if s.ended else "練習中") \
+            + ("（1時間足）" if s.hourly else "")
         p.summary.setText(
             f"<b>{head}</b><br>損益：<b>{profit:+,.0f}円</b>"
             f"（実現 {a.realized:+,.0f}、手数料 {a.fees:,.0f}、税金 {a.tax:,.0f}）")
-        self.window.show_account(s.current.replace("-", "/"), f"{a.cash:,.0f}円",
+        self.window.show_account(hr.full(s.current), f"{a.cash:,.0f}円",
                                  f"{a.equity(price, rate, s.fx):,.0f}円")
         cost = sum(abs(qty) * price * lot_rate for _date, qty, price, lot_rate in a.lots)
         gain = a.unrealized(price, rate, s.fx)
@@ -569,14 +633,14 @@ class PracticeController(QtCore.QObject):
                 broken = judged[d.date]
                 mark = (rl.NG if broken else rl.OK) if self.rule_mode == "表示" \
                     else ("✕" if broken else "○")
-                tip = "\n".join(broken) or rl.OK
+                tip = self.words("\n".join(broken)) or rl.OK
             row = QtWidgets.QTreeWidgetItem(
-                [d.date[2:].replace("-", "/"), d.action,
+                [hr.full(d.date)[2:], d.action,
                  f"{abs(d.order):,}" if d.order else "", price_text, mark, note, ""])
             if d.date in self.method_days:
                 off = self.method_days[d.date]
                 row.setText(6, "違う" if off else "型どおり")
-                row.setToolTip(6, "\n".join(off) or "型どおり")
+                row.setToolTip(6, self.words("\n".join(off)) or "型どおり")
             row.setToolTip(4, tip)
             row.setToolTip(5, note)
             p.history.addTopLevelItem(row)
@@ -592,7 +656,7 @@ class PracticeController(QtCore.QObject):
         try:
             if self.active and not self._confirm(
                     "今の練習は保存して（「取引の一覧」から再開できます）、"
-                    f"{date:%Y/%m/%d} から新しい練習を始めますか？"):
+                    f"{hr.full(date)} から新しい練習を始めますか？"):
                 return
             amount = self.next_amount or self._ask_amount("架空口座への入金", 1_000_000)
             if amount:
@@ -624,9 +688,9 @@ class PracticeController(QtCore.QObject):
         """開始日のボタン。練習中なら、その日まで進む。"""
         try:
             if self.active:
-                if date <= self.session.current_date:
+                if date <= hr.day_of(self.session.current_date, self.session.fx):
                     self.warn("練習日より前には戻れません。")
-                elif self._confirm(f"{date:%Y/%m/%d} まで進みます。途中の日は「何もしない」になります。"
+                elif self._confirm(f"{date:%Y/%m/%d} まで進みます。途中は「何もしない」になります。"
                                    "よろしいですか？"):
                     self.jump(date)
                 return
@@ -657,7 +721,8 @@ class PracticeController(QtCore.QObject):
     def choose_session(self) -> None:
         sessions = self.files.load_all()
         names = ["（練習を閉じて、普通のチャートに戻る）"] + [
-            f"{n}. {s.code} {s.name}　{s.start} 〜 {s.ended or s.current + '（練習中）'}"
+            f"{n}. {s.code} {s.name}　{hr.full(s.start)} 〜 {hr.full(s.ended) if s.ended else hr.full(s.current) + '（練習中）'}"
+            f"{'　1時間足' if s.hourly else ''}"
             for n, s in enumerate(sessions, 1)]
         name, ok = QtWidgets.QInputDialog.getItem(
             self.window, "取引の一覧", "開く取引", names, 0, False)
@@ -714,7 +779,7 @@ class PracticeController(QtCore.QObject):
             self.warn("保存する取引を開いてください。")
             return
         s = self.session
-        path = self._save_path(f"取引_{s.code.replace('/', '')}_{s.start}.json", "記録ファイル (*.json)")
+        path = self._save_path(f"取引_{s.code.replace('/', '')}_{s.start[:10]}.json", "記録ファイル (*.json)")
         if path:
             data = {**s.to_dict(), "rulebook": self.book.to_dict()}
             path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -734,11 +799,11 @@ class PracticeController(QtCore.QObject):
             self.warn("書き出す取引を開いてください。")
             return
         s = self.session
-        path = self._save_path(f"AI評価_{s.code.replace('/', '')}_{s.start}.txt", "テキスト (*.txt)")
+        path = self._save_path(f"AI評価_{s.code.replace('/', '')}_{s.start[:10]}.txt", "テキスト (*.txt)")
         if path:
             with_notes = bool(self.book.notes) and self._confirm(
                 "コツ帳の内容を「評価の観点」として付けますか？")
-            text = pr.export_text(s, self.store.bars(s.symbol), self.costs, self.book,
+            text = pr.export_text(s, self.bars(s, False), self.costs, self.book,
                                   with_notes, self.rate_for(s))
             path.write_text(text, encoding="utf-8")
 
@@ -783,7 +848,7 @@ class PracticeController(QtCore.QObject):
             return
         try:
             count = self.import_records(Path(path), lambda s: self._confirm(
-                f"{s.code} {s.start} からの取引はすでにあります。上書きしますか？"))
+                f"{s.code} {hr.full(s.start)} からの取引はすでにあります。上書きしますか？"))
             self.import_settings(Path(path))
         except (OSError, ValueError, TypeError, KeyError) as e:
             self.warn(f"読み込めませんでした: {e}")

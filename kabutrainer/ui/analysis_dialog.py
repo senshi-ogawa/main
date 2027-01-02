@@ -6,10 +6,14 @@ from typing import Optional
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..analysis import DOWN, MATCH, NOTE, UP, Result, as_text, summary
+from ..hourly import full, words
 from ..pattern_stats import PatternStats
 
 ROLE = QtCore.Qt.ItemDataRole.UserRole
 ARROWS = {UP: ("↑ 上向き", "#d6303a"), DOWN: ("↓ 下向き", "#1f6fc4")}
+
+
+HOURLY_NOTE = "1時間足の範囲です。日足の手法を、1時間足の本数で当てはめています。過去の成績は日足だけを集計しているので、出していません。"
 
 
 class AnalysisDialog(QtWidgets.QDialog):
@@ -18,12 +22,12 @@ class AnalysisDialog(QtWidgets.QDialog):
         super().__init__(parent)
         self.stats = stats
         self.result_data, self.title, self.chart = result, title, chart
-        self.dates = chart.data.dates
+        self.dates, self.hourly = chart.data.dates, chart.data.hourly
         self.setWindowTitle("選んだ範囲の分析")
         self.resize(540, 700)
         first, last = result.first, result.last
         head = QtWidgets.QLabel(
-            f"<b>{title}</b><br>{self.dates[first]:%Y/%m/%d} 〜 {self.dates[last]:%Y/%m/%d}"
+            f"<b>{title}</b><br>{full(self.dates[first])} 〜 {full(self.dates[last])}"
             f"（{last - first + 1:,}本）<br>{summary(result)}")
         head.setWordWrap(True)
 
@@ -63,7 +67,7 @@ class AnalysisDialog(QtWidgets.QDialog):
         self.detail.setMinimumHeight(170)
         self.detail.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop)
         self.detail.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
-        note = QtWidgets.QLabel("<br>".join(result.notes + ([stats.note] if stats else []) + [NOTE]))
+        note = QtWidgets.QLabel("<br>".join(([HOURLY_NOTE] if self.hourly else []) + result.notes + ([stats.note] if stats else []) + [NOTE]))
         note.setWordWrap(True)
         note.setStyleSheet("color:#666; font-size:11px;")
         self.copy = QtWidgets.QPushButton("結果をコピー")
@@ -96,13 +100,13 @@ class AnalysisDialog(QtWidgets.QDialog):
         if n is None:
             return
         f = self.result_data.findings[n]
-        self.detail.setText(f"<b>{f.name}</b>（{f.grade}、近さ {f.score}%）<br>{f.reading}"
-                            f"<br><b>確かめる点：</b>{f.check}"
+        self.detail.setText(f"<b>{f.name}</b>（{f.grade}、近さ {f.score}%）<br>{words(f.reading, self.hourly)}"
+                            f"<br><b>確かめる点：</b>{words(f.check, self.hourly)}"
                             + (f"<br>{self.stats.sentence(f)}" if self.stats else ""))
         self.chart.show_hint(f.points, f.lines, f.name.split("（")[0])
 
     def text(self) -> str:
-        return as_text(self.result_data, self.title, self.dates, self.stats)
+        return words(as_text(self.result_data, self.title, self.dates, self.stats), self.hourly)
 
     def _copy(self) -> None:
         QtWidgets.QApplication.clipboard().setText(self.text())

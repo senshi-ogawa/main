@@ -40,6 +40,16 @@ CREATE TABLE IF NOT EXISTS bars (
     volume INTEGER NOT NULL,
     PRIMARY KEY (sid, d)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS hours (
+    sid    INTEGER NOT NULL,
+    t      INTEGER NOT NULL,        -- YYYYMMDDHH (日本時間の、足が始まる時刻)
+    open   REAL NOT NULL,
+    high   REAL NOT NULL,
+    low    REAL NOT NULL,
+    close  REAL NOT NULL,
+    volume INTEGER NOT NULL,
+    PRIMARY KEY (sid, t)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS fetch_state (
     sid        INTEGER PRIMARY KEY,
     fetched_at TEXT,                -- 最後に取得を試した日時 (UTC ISO)
@@ -63,7 +73,7 @@ class Symbol:
 
 @dataclass(frozen=True)
 class Bar:
-    date: dt.date
+    date: dt.date           # 1時間足では dt.datetime
     open: float
     high: float
     low: float
@@ -77,6 +87,14 @@ def date_to_int(d: dt.date) -> int:
 
 def int_to_date(n: int) -> dt.date:
     return dt.date(n // 10000, n // 100 % 100, n % 100)
+
+
+def hour_to_int(t: dt.datetime) -> int:
+    return date_to_int(t) * 100 + t.hour
+
+
+def int_to_hour(n: int) -> dt.datetime:
+    return dt.datetime(n // 1000000, n // 10000 % 100, n // 100 % 100, n % 100)
 
 
 class PriceStore:
@@ -147,14 +165,15 @@ class PriceStore:
         row = self.conn.execute("SELECT MAX(d) FROM bars WHERE sid=?", (self._sid(symbol),)).fetchone()
         return int_to_date(row[0]) if row and row[0] else None
 
-    def latest_quotes(self, upto: Optional[dt.date] = None) -> dict[str, tuple[float, Optional[float]]]:
+    def latest_quotes(self, upto: Optional[dt.date] = None, fx_upto: Optional[dt.date] = None) -> dict[str, tuple[float, Optional[float]]]:
         """銘柄ごとの (最新の終値, その前の終値)。索引を引くだけなので日足が多くても速い。"""
         out = {}
         limit = date_to_int(upto) if upto else 99999999  # 練習中は先の日を見せない
-        for sid, symbol in self.conn.execute("SELECT id, symbol FROM symbols WHERE active=1").fetchall():
+        fx_limit = date_to_int(fx_upto) if fx_upto else limit
+        for sid, symbol, kind in self.conn.execute("SELECT id, symbol, kind FROM symbols WHERE active=1").fetchall():
             rows = self.conn.execute(
                 "SELECT close FROM bars WHERE sid=? AND d<=? ORDER BY d DESC LIMIT 2",
-                (sid, limit)).fetchall()
+                (sid, fx_limit if kind == "fx" else limit)).fetchall()
             if rows:
                 out[symbol] = (rows[0][0], rows[1][0] if len(rows) > 1 else None)
         return out
@@ -195,6 +214,33 @@ class PriceStore:
             self.conn.executemany("INSERT OR REPLACE INTO bars VALUES(?, ?, ?, ?, ?, ?, ?)", rows)
         return len(rows)
 
+    # --- 1時間足 ---
+
+    def last_hour(self, symbol: str) -> Optional[dt.datetime]:
+        row = self.conn.execute("SELECT MAX(t) FROM hours WHERE sid=?", (self._sid(symbol),)).fetchone()
+        return int_to_hour(row[0]) if row and row[0] else None
+
+    def stored_hours(self) -> set[str]:
+        """1時間足が1本でもある銘柄。"""
+        return {row[0] for row in self.conn.execute(
+            "SELECT symbol FROM symbols WHERE EXISTS(SELECT 1 FROM hours WHERE sid=symbols.id)")}
+
+    def hours(self, symbol: str, start: Optional[dt.datetime] = None,
+              end: Optional[dt.datetime] = None) -> list[Bar]:
+        rows = self.conn.execute(
+            "SELECT t, open, high, low, close, volume FROM hours WHERE sid=? AND t>=? AND t<=? ORDER BY t",
+            (self._sid(symbol), hour_to_int(start) if start else 0, hour_to_int(end) if end else 9999999999))
+        return [Bar(int_to_hour(r[0]), *r[1:]) for r in rows]
+
+    def write_hours(self, symbol: str, bars: Iterable[Bar], replace_all: bool = False) -> int:
+        sid = self._sid(symbol)
+        rows = [(sid, hour_to_int(b.date), b.open, b.high, b.low, b.close, int(b.volume)) for b in bars]
+        with self.conn:
+            if replace_all:
+                self.conn.execute("DELETE FROM hours WHERE sid=?", (sid,))
+            self.conn.executemany("INSERT OR REPLACE INTO hours VALUES(?, ?, ?, ?, ?, ?, ?)", rows)
+        return len(rows)
+
     def set_fetch_state(self, symbol: str, status: str, message: str = "") -> None:
         now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
         with self.conn:
@@ -209,6 +255,7 @@ class PriceStore:
             "symbols": c.execute("SELECT COUNT(*) FROM symbols WHERE active=1").fetchone()[0],
             "with_data": c.execute("SELECT COUNT(DISTINCT sid) FROM bars").fetchone()[0],
             "bars": c.execute("SELECT COUNT(*) FROM bars").fetchone()[0],
+            "hours": c.execute("SELECT COUNT(*) FROM hours").fetchone()[0],
             "errors": c.execute("SELECT COUNT(*) FROM fetch_state WHERE status='error'").fetchone()[0],
             "nodata": c.execute("SELECT COUNT(*) FROM fetch_state WHERE status='nodata'").fetchone()[0],
             "latest": c.execute("SELECT MAX(d) FROM bars").fetchone()[0],

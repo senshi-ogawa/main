@@ -23,6 +23,7 @@ from .. import drawings as dr
 from .. import indicators as ind
 from .. import stall
 from ..ask_ai import day_name
+from ..hourly import full, is_hourly, words
 from ..chart_data import ChartData, date_ticks, format_price, period_bars, value_range
 from .floating_box import FloatingBox
 from .shape_layer import ShapeLayer
@@ -327,6 +328,7 @@ class ChartView(QtWidgets.QWidget):
         self._hover: Optional[int] = None    # カーソルのある足
         self.pinned: Optional[dt.date] = None  # 縦の線を残している日
         self._layer: Optional[ShapeLayer] = None
+        self.limit = None  # これより先に描いた図形を出さない時刻。None なら最後の足まで
         self._drag = None  # 動かしている図形: (図形, 動かす点の番号, 始めの位置)
         self.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
 
@@ -531,6 +533,7 @@ class ChartView(QtWidgets.QWidget):
             self.advice_items.append(item)
 
         for price, name, count in self.advice_lines:
+            name = words(name, self.data.hourly)
             line = pg.InfiniteLine(price, angle=0, pen=pg.mkPen(
                 ADVICE_COLOR, width=2 if count > 1 else 1, style=QtCore.Qt.PenStyle.DashLine))
             add(line, 1)
@@ -545,7 +548,7 @@ class ChartView(QtWidgets.QWidget):
             x = n + 0.5 + step * (k + 0.5)
             add(pg.BarGraphItem(x=[x], width=min(step * 0.7, 2.0), y0=[low], y1=[high],
                                 brush=pg.mkBrush(tint), pen=pg.mkPen(ADVICE_COLOR)), 1)
-            label = pg.TextItem(f"{days}日後", color=ADVICE_COLOR, anchor=(0.5, 1))
+            label = pg.TextItem(f"{days}{'本' if self.data.hourly else '日'}後", color=ADVICE_COLOR, anchor=(0.5, 1))
             label.setPos(x, high)
             add(label, 3)
         self._place_advice()
@@ -734,7 +737,7 @@ class ChartView(QtWidgets.QWidget):
 
     @property
     def shown_shapes(self) -> List[dr.Shape]:
-        return [s for s in self.shapes if self.data and s.visible(self.data.dates[-1])]
+        return [s for s in self.shapes if self.data and s.visible(self.limit or self.data.dates[-1])]
 
     def _select(self, shape: Optional[dr.Shape]) -> None:
         self.selected = shape
@@ -906,7 +909,7 @@ class ChartView(QtWidgets.QWidget):
     @property
     def pinned_index(self) -> Optional[int]:
         """縦の線の足の番号。表示中のデータにその日がなければ None。"""
-        if self.pinned is None or not self.data:
+        if self.pinned is None or not self.data or is_hourly(self.pinned) != self.data.hourly:
             return None
         i = bisect.bisect_left(self.data.dates, self.pinned)
         return i if i < len(self.data) and self.data.dates[i] == self.pinned else None
@@ -1084,8 +1087,8 @@ class ChartView(QtWidgets.QWidget):
         if not self.selection or not self.data:
             return ""
         first, last = self.selection
-        return (f"{last - first + 1:,}本（{self.data.dates[first]:%Y/%m/%d}"
-                f" 〜 {self.data.dates[last]:%Y/%m/%d}）")
+        return (f"{last - first + 1:,}本（{full(self.data.dates[first])}"
+                f" 〜 {full(self.data.dates[last])}）")
 
     def _show_selection(self) -> None:
         first, last = self.selection
@@ -1200,7 +1203,7 @@ class ChartView(QtWidgets.QWidget):
         if i and d.close[i - 1]:
             diff = d.close[i] - d.close[i - 1]
             color = UP if diff > 0 else DOWN if diff < 0 else "#888888"
-            parts.append(colored(color, f"前日比 {diff:+,.{self.decimals}f}"
+            parts.append(colored(color, f"{'前の足との差' if d.hourly else '前日比'} {diff:+,.{self.decimals}f}"
                                         f"（{diff / d.close[i - 1]:+.2%}）"))
         if d.volume.any():
             parts.append(f"出来高 {d.volume[i]:,.0f}")
