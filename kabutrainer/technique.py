@@ -21,6 +21,10 @@ SAMPLES, PAST = 80, 250   # 当たった割合を調べる回数の上限と、�
 LEAST = 20                # これより少ない回数では、割合を出さない
 MAX_ITEMS = 30            # 1つの手法に入れられる線や助言の数
 OWN = "own:"              # 利用者が読み込んだ手法の番号の頭
+# 節目の重要度。手法の線ごとに決め、ほかの手法の線と重なると上がる
+LEVELS = {1: "重要", 2: "普通", 3: "参考"}
+LEVEL_MARKS = {1: "◎", 2: "○", 3: "・"}
+LEVEL_COLORS = {1: "#b3261e", 2: "#8a5a00", 3: "#888"}
 
 
 @dataclass
@@ -31,7 +35,7 @@ class Technique:
     reading: str = ""                  # 見方、使い方
     caution: str = ""                  # 当てにならない場面
     source: str = ""                   # 出典
-    lines: List[dict] = field(default_factory=list)    # {"label", "price"}
+    lines: List[dict] = field(default_factory=list)    # {"label", "price", "level"}
     ranges: List[dict] = field(default_factory=list)   # {"label", "low", "high", "days"}
     advice: List[dict] = field(default_factory=list)   # {"when", "text"}
     id: str = ""
@@ -76,7 +80,10 @@ class Technique:
             out = cls(name, text(d, "category", 30) or CATEGORIES[0], text(d, "summary", 2000, True),
                       text(d, "reading", 2000), text(d, "caution", 1000), text(d, "source", 300), id=OWN + name)
             for x in items("lines"):
-                out.lines.append({"label": text(x, "label", 40, True), "price": formula(x, "price")})
+                level = x.get("level", 2)
+                if type(level) is not int or level not in LEVELS:
+                    raise FormulaError("「level」は 1（重要）、2（普通）、3（参考）のどれかで書きます")
+                out.lines.append({"label": text(x, "label", 40, True), "price": formula(x, "price"), "level": level})
             for x in items("ranges"):
                 days = x.get("days", 1)
                 if type(days) is not int or not 1 <= days <= 250:
@@ -102,6 +109,7 @@ class Line(NamedTuple):
     price: float
     label: str
     technique: str
+    level: int = 2
 
 
 class Range(NamedTuple):
@@ -161,7 +169,7 @@ def run(techniques: Sequence[Technique], data: ChartData, decimals: int, track: 
         for x in t.lines:
             price = evaluate(x["price"], market)
             if price > 0:
-                out.lines.append(Line(price, x["label"], t.name))
+                out.lines.append(Line(price, x["label"], t.name, x.get("level", 2)))
         for x in t.ranges:
             a, b = evaluate(x["low"], market), evaluate(x["high"], market)
             if a == a and b == b and max(a, b) > 0:
@@ -179,16 +187,29 @@ def run(techniques: Sequence[Technique], data: ChartData, decimals: int, track: 
     return out
 
 
-def gathered(lines: Sequence[Line], width: float) -> List[Tuple[float, str, int]]:
-    """ほぼ同じ価格の線をまとめる。(価格, 名前, 重なった手法の数)。高い順。"""
+def gathered(lines: Sequence[Line], width: float,
+             levels: Sequence[int] = tuple(LEVELS)) -> List[Tuple[float, str, int, int]]:
+    """ほぼ同じ価格の線をまとめる。(価格, 名前, 重なった手法の数, 重要度)。高い順。
+
+    重要度は、まとめた線のうち最も重要なもの。手法が重なると上がる（下の式）。levels に入る重要度だけを返す。
+    """
     groups: List[List[Line]] = []
     for line in lines:
         if groups and groups[-1][0].price - line.price <= width:
             groups[-1].append(line)
         else:
             groups.append([line])
-    return [(sum(x.price for x in g) / len(g), "、".join(dict.fromkeys(x.label for x in g)), len({x.technique for x in g}))
-            for g in groups]
+    out = []
+    for g in groups:
+        count = len({x.technique for x in g})
+        level = min(x.level for x in g)
+        if count >= 3:                  # 3つ以上の手法が重なれば、1つ上げる
+            level = max(1, level - 1)
+        elif count == 2 and level == 3:  # 2つなら、参考を普通にするだけ（偶然の重なりで重要にしない）
+            level = 2
+        if level in levels:
+            out.append((sum(x.price for x in g) / len(g), "、".join(dict.fromkeys(x.label for x in g)), count, level))
+    return out
 
 
 def near_width(data: ChartData) -> float:
@@ -196,22 +217,26 @@ def near_width(data: ChartData) -> float:
     return float((data.high[-20:] - data.low[-20:]).mean()) * 0.1 if len(data) else 0.0
 
 
-def to_html(result: Result, data: ChartData, decimals: int) -> str:
-    """練習パネルに出す文章。読み込んだ手法の文字は、そのままの文字として出す。"""
+def to_html(result: Result, data: ChartData, decimals: int, levels: Sequence[int] = tuple(LEVELS)) -> str:
+    """練習パネルに出す文章。読み込んだ手法の文字は、そのままの文字として出す。levels は出す節目の重要度。"""
     now = float(data.close[-1])
     cell = "<td style='padding-right:8px;'>"
     html = ""
+    found = gathered(result.lines, near_width(data), levels)
+    hidden = len(gathered(result.lines, near_width(data))) - len(found)
     if result.lines:
         rows, shown = [], False
         here = f"<tr style='background:#fff3c4;'>{cell}<b>{now:,.{decimals}f}</b></td>{cell}</td><td><b>今の終値</b></td></tr>"
-        for price, name, count in gathered(result.lines, near_width(data)):
+        for price, name, count, level in found:
             if not shown and price <= now:
                 rows.append(here)
                 shown = True
             many = f" <b style='color:#8a5a00;'>{count}つの手法が重なる</b>" if count > 1 else ""
             rows.append(f"<tr>{cell}<b>{price:,.{decimals}f}</b></td>{cell}{price / now - 1:+.1%}</td>"
-                        f"<td>{escape(name)}{many}</td></tr>")
-        html += "<p style='margin:0 0 2px 0;'><b>節目の価格</b></p><table cellspacing='0' cellpadding='1'>" \
+                        f"<td><span style='color:{LEVEL_COLORS[level]};'>{LEVEL_MARKS[level]}{LEVELS[level]}</span> "
+                        f"{escape(name)}{many}</td></tr>")
+        note = f"<span style='color:#888;'>（隠している重要度の節目が{hidden}本あります）</span>" if hidden else ""
+        html += f"<p style='margin:0 0 2px 0;'><b>節目の価格</b> {note}</p><table cellspacing='0' cellpadding='1'>" \
                 + "".join(rows + ([] if shown else [here])) + "</table>"
     if result.ranges:
         html += "<p style='margin:8px 0 2px 0;'><b>予想レンジ</b></p>"
@@ -234,7 +259,7 @@ def describe(t: Technique) -> str:
     def block(title: str, text: str) -> str:
         return f"<p><b>{title}</b><br>{escape(text).replace(chr(10), '<br>')}</p>" if text else ""
 
-    rows = [f"{x['label']} ＝ {x['price']}" for x in t.lines]
+    rows = [f"{x['label']}（{LEVELS[x.get('level', 2)]}）＝ {x['price']}" for x in t.lines]
     rows += [f"{x['label']}（{x['days']}日後）＝ {x['low']} 〜 {x['high']}" for x in t.ranges]
     rows += [(f"{x['when']} のとき：" if x["when"] != "1" else "いつも：") + x["text"] for x in t.advice]
     return (f"<h3>{escape(t.name)}</h3>" + block("考え方", t.summary) + block("見方", t.reading)
@@ -250,7 +275,7 @@ EXAMPLE = """{
  "reading": "上の線を終値で抜けたら、上げの勢いが出たと見る。",
  "caution": "行ったり来たりの相場では、抜けてもすぐ戻ることが多い。",
  "source": "ドンチアン・チャネル",
- "lines": [{"label": "20日の高値", "price": "highest(high, 20)"}, {"label": "20日の安値", "price": "lowest(low, 20)"}],
+ "lines": [{"label": "20日の高値", "price": "highest(high, 20)", "level": 3}, {"label": "20日の安値", "price": "lowest(low, 20)", "level": 3}],
  "ranges": [{"label": "平均の値幅の2倍", "low": "close - 2 * atr(14)", "high": "close + 2 * atr(14)", "days": 5}],
  "advice": [{"when": "close >= highest(high, 20) * 0.98", "text": "20日の高値 {highest(high, 20)} まで、あと {highest(high, 20) / close - 1:%} です。"}]
 }"""
@@ -269,7 +294,7 @@ def request(material: str) -> str:
 
 ## 形
 - name 名前、category 分類（{' / '.join(CATEGORIES)}、ほかの名前も可）、summary 考え方、reading 見方、caution 気をつけること、source 出典
-- lines: チャートに横線で出す節目。label と price（式）
+- lines: チャートに横線で出す節目。label と price（式）と level（重要度。1 重要、2 普通、3 参考。よく意識される長い期間の節目ほど 1 に近くする）
 - ranges: 予想レンジ。label、low と high（式）、days（何日後の範囲か。整数）
 - advice: 条件が成り立つ日に出す助言。when（式。いつも出すなら "1"）と text。text の中の {{式}} は価格、{{式:%}} は割合に置き換わります
 - lines、ranges、advice は、必要なものだけでかまいません。計算できない考え方だけの手法は、advice に確かめることを書いてください。
@@ -394,7 +419,7 @@ def _built(key: str, category: int, name: str, summary: str, reading: str, cauti
            lines=(), ranges=(), advice=()) -> Technique:
     t = Technique.from_dict({
         "name": name, "category": CATEGORIES[category], "summary": summary, "reading": reading, "caution": caution,
-        "source": source, "lines": [{"label": a, "price": b} for a, b in lines],
+        "source": source, "lines": [{"label": x[0], "price": x[1], "level": x[2] if len(x) > 2 else 2} for x in lines],
         "ranges": [{"label": a, "low": b, "high": c, "days": d} for a, b, c, d in ranges],
         "advice": [{"when": a, "text": b} for a, b in advice]})
     t.id = key
@@ -410,30 +435,31 @@ BUILT_IN = [
            "上にある線は上げが止まりやすい価格、下にある線は下げが止まりやすい価格の候補です。終値で抜けると、上下の役割が入れ替わることがあります。",
            "山と谷は5日たってから分かるので、直近の動きは入りません。",
            "支持線・抵抗線",
-           [("止められた価格（上1）", "resist(1)"), ("止められた価格（上2）", "resist(2)"),
-            ("止められた価格（下1）", "support(1)"), ("止められた価格（下2）", "support(2)")],
+           [("止められた価格（上1）", "resist(1)", 1), ("止められた価格（上2）", "resist(2)", 2),
+            ("止められた価格（下1）", "support(1)", 1), ("止められた価格（下2）", "support(2)", 2)],
            advice=[("resist(1) - close < atr(14)", "上の節目 {resist(1)} まで、1日の平均の値幅より近づいています。抜けるか止まるかを見てから動く場面です。"),
                    ("close - support(1) < atr(14)", "下の節目 {support(1)} まで、1日の平均の値幅より近づいています。割ったときにどうするかを決めておきます。")]),
     _built("extremes", 0, "直近の高値と安値",
            "過去20日、60日、250日の最も高い値段と安い値段を節目と見る。",
            "終値で抜けると、その期間で買った人（売った人）のほとんどが利益（損）になります。",
            "抜けた直後に戻ることもよくあります。", "ドンチアン・チャネル",
-           [(f"{n}日の{a}", f"{f}({s}, {n})") for n in (20, 60, 250) for a, f, s in (("高値", "highest", "high"), ("安値", "lowest", "low"))]),
+           [(f"{n}日の{a}", f"{f}({s}, {n})", {20: 3, 60: 2, 250: 1}[n])
+            for n in (20, 60, 250) for a, f, s in (("高値", "highest", "high"), ("安値", "lowest", "low"))]),
     _built("last_period", 0, "前の週と前の月の高値・安値",
            "多くの人が見る区切りの値段を節目と見る。",
            "前の週の高値を終値で超えると強い週、安値を割ると弱い週と見ます。",
            "大きく動いた週や月の後は、線が遠くなって役に立ちません。", "",
-           [("前の週の高値", "week_high(1)"), ("前の週の安値", "week_low(1)"),
-            ("前の月の高値", "month_high(1)"), ("前の月の安値", "month_low(1)")]),
+           [("前の週の高値", "week_high(1)", 3), ("前の週の安値", "week_low(1)", 3),
+            ("前の月の高値", "month_high(1)", 2), ("前の月の安値", "month_low(1)", 2)]),
     _built("round", 0, "きりのよい価格",
            "500円や1,000円のような区切りには、注文が集まりやすいと見る。",
            "ほかの手法の線と重なっているときに重く見ます。", "この線だけでは、止まる理由として弱いです。", "",
-           [("きりのよい価格（上）", "round_above(1)"), ("きりのよい価格（下）", "round_below(1)")]),
+           [("きりのよい価格（上）", "round_above(1)", 3), ("きりのよい価格（下）", "round_below(1)", 3)]),
     _built("volume", 0, "出来高の多い価格帯",
            "過去120日で売買が多かった値段には、そこで買った人や売った人が多く残っていると見る。",
            "株価が下から近づくと、やれやれの売りで重くなりやすい価格です。上から近づくと、支えになることがあります。",
            "1日の出来高を、その日の中ほどの値段に割り当てた概算です。為替には出来高がないので出ません。", "価格帯別出来高",
-           [("出来高が最も多い価格帯", "volume_node(120, 1)"), ("出来高が2番目に多い価格帯", "volume_node(120, 2)")]),
+           [("出来高が最も多い価格帯", "volume_node(120, 1)", 2), ("出来高が2番目に多い価格帯", "volume_node(120, 2)", 3)]),
     _built("gap", 0, "埋まっていない窓",
            "前の日の値段との間にできたすき間（窓）は、後で埋まることがあると見る。",
            "線は、窓がちょうど埋まる価格です。", "埋まらないまま進むことも多くあります。", "窓埋め",
@@ -442,27 +468,29 @@ BUILT_IN = [
            "25日、75日、200日の平均の買値を、支えや壁になりやすい価格と見る。",
            "線が上向きで株価が上にあるときは支え、下向きで株価が下にあるときは壁と見ます。",
            "行ったり来たりの相場では、何度もまたいで役に立ちません。", "",
-           [(f"{n}日線", f"avg(close, {n})") for n in (25, 75, 200)]),
+           [(f"{n}日線", f"avg(close, {n})", 1 if n == 200 else 2) for n in (25, 75, 200)]),
     _built("pivot", 0, "ピボット（次の日の目安）",
            "今日の高値、安値、終値の平均を中心に、次の日の上下の目安を出す。",
            "中心より上なら強い日、下なら弱い日と見ます。S1とR1の間に収まる日が多いとされます。",
            "次の日だけに使う目安です。大きな材料が出た日は当てになりません。", "ピボットポイント（標準の計算）",
-           [("ピボット R2", "(high + low + close) / 3 + (high - low)"), ("ピボット R1", "2 * (high + low + close) / 3 - low"),
-            ("ピボットの中心", "(high + low + close) / 3"),
-            ("ピボット S1", "2 * (high + low + close) / 3 - high"), ("ピボット S2", "(high + low + close) / 3 - (high - low)")]),
+           [("ピボット R2", "(high + low + close) / 3 + (high - low)", 3), ("ピボット R1", "2 * (high + low + close) / 3 - low", 3),
+            ("ピボットの中心", "(high + low + close) / 3", 2),
+            ("ピボット S1", "2 * (high + low + close) / 3 - high", 3),
+            ("ピボット S2", "(high + low + close) / 3 - (high - low)", 3)]),
     _built("fibonacci", 0, "フィボナッチの戻り",
            "直前の波の38.2%、50%、61.8%を戻したところで、止まりやすいと見る。",
            "浅い戻り（38.2%）で止まれば元の流れが強く、61.8%を超えて戻ると流れが変わった疑いが出ます。",
            "波の始まりまで全部戻した後は出ません。どの波で測るかで線が変わります。ここでは、1日の平均の値幅の3倍以上戻ったところを波の折り返しとしています。", "フィボナッチ・リトレースメント",
-           [(f"{p}%戻し", f"swing(1) + (swing(2) - swing(1)) * {float(p) / 100:.3f} if {_INSIDE} else none") for p in ("38.2", "50", "61.8")]),
+           [(f"{p}%戻し", f"swing(1) + (swing(2) - swing(1)) * {float(p) / 100:.3f} if {_INSIDE} else none",
+             3 if p == "38.2" else 2) for p in ("38.2", "50", "61.8")]),
     _built("wave", 0, "一目均衡表の値幅観測",
            "N字の3つの折り返し（A、B、C）の幅から、次の波が届く値段を計算する。",
            "N計算値は前の波と同じ幅、E計算値は前の波の倍の幅まで進む見方です。複数の値が近くに集まるところを重く見ます。",
            "N字の形ができていないときは出ません。どの波で測るかで値が変わります。", "一目均衡表（細田悟一）の値幅観測論",
-           [("N計算値", f"swing(1) + swing(2) - swing(3) if {_WAVE} else none"),
-            ("V計算値", f"2 * swing(2) - swing(1) if {_WAVE} else none"),
-            ("E計算値", f"2 * swing(2) - swing(3) if {_WAVE} else none"),
-            ("NT計算値", f"2 * swing(1) - swing(3) if {_WAVE} else none")]),
+           [("N計算値", f"swing(1) + swing(2) - swing(3) if {_WAVE} else none", 2),
+            ("V計算値", f"2 * swing(2) - swing(1) if {_WAVE} else none", 3),
+            ("E計算値", f"2 * swing(2) - swing(3) if {_WAVE} else none", 2),
+            ("NT計算値", f"2 * swing(1) - swing(3) if {_WAVE} else none", 3)]),
     _built("history", 1, "過去の値動きの分布",
            "過去500日で、5日後と20日後に何%動いていたかを並べ、両端の1割ずつを除いた範囲を出す。",
            "過去と同じように動くなら、10回に8回ほど入る範囲です。下に出る実際の割合が8割から離れているときは、値動きの大きさが変わっています。",

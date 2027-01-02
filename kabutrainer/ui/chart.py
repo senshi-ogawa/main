@@ -308,7 +308,7 @@ class ChartView(QtWidgets.QWidget):
         self.reserves: list = []            # 予約注文 (値段, 札の文字, 買い +1 / 売り -1)
         self.reserve_lines: list = []
         self.level_pos = LEVEL_POS          # その札の左右の位置 (0〜1)
-        self.advice_lines: list = []        # 予想の手法の節目 (価格, 名前, 重なった数)
+        self.advice_lines: list = []        # 予想の手法の節目 (価格, 名前, 重なった数, 重要度)
         self.advice_ranges: list = []       # 予想レンジ (下, 上, 何日後)
         self.advice_items: list = []
         self.advice_labels: list = []
@@ -540,15 +540,20 @@ class ChartView(QtWidgets.QWidget):
             self.price.addItem(item, ignoreBounds=True)
             self.advice_items.append(item)
 
-        for price, name, count in self.advice_lines:
+        for price, name, count, level in self.advice_lines:
             name = words(name, self.data.hourly)
-            line = pg.InfiniteLine(price, angle=0, pen=pg.mkPen(
-                ADVICE_COLOR, width=2 if count > 1 else 1, style=QtCore.Qt.PenStyle.DashLine))
+            # 重要なほど太く濃く。参考の線は細い点線にして目立たせない
+            color = QtGui.QColor(ADVICE_COLOR)
+            if level == 3:
+                color.setAlpha(150)
+            style = QtCore.Qt.PenStyle.DotLine if level == 3 else QtCore.Qt.PenStyle.DashLine
+            line = pg.InfiniteLine(price, angle=0, pen=pg.mkPen(color, width={1: 2.5, 2: 1.2, 3: 1}[level], style=style))
             add(line, 1)
-            label = pg.TextItem(f"{price:,.{self.decimals}f} {name if len(name) <= 24 else name[:23] + '…'}",
-                                color=ADVICE_COLOR, fill=pg.mkBrush("#ffffffd0"), anchor=(0, 0.5))
+            mark = {1: "◎", 2: "", 3: ""}[level]
+            label = pg.TextItem(f"{mark}{price:,.{self.decimals}f} {name if len(name) <= 24 else name[:23] + '…'}",
+                                color=color, fill=pg.mkBrush("#ffffffd0"), anchor=(0, 0.5))
             add(label, 3)
-            self.advice_labels.append((price, count, label))
+            self.advice_labels.append((price, (4 - level) * 10 + count, label))
         n, step = len(self.data), (ADVICE_SPACE - 2) / max(1, len(self.advice_ranges))
         tint = QtGui.QColor(ADVICE_COLOR)
         tint.setAlpha(70)
