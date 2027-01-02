@@ -27,6 +27,7 @@ RESERVE_CHOICES = (
     ("指値で売る（上がったら売る）", -1, LIMIT, "この値段まで上がったら売る（利益確定など）"),
     ("逆指値で売る（下がったら売る）", -1, STOP, "この値段まで下がったら売る（損切りなど）"),
 )
+COMPACT_SCALE = 1.2     # 場所が足りないときの、箱の中の文字の倍率の上限
 GAIN, LOSS, EVEN = "#d6303a", "#1f6fc4", "#555555"  # 前日比と同じく、プラスは赤、マイナスは青
 
 
@@ -84,6 +85,8 @@ class Holdings(QtWidgets.QScrollArea):
         self.lots: list = []
         self.reserves: list = []
         self.unit = "株"
+        self.scale = fonts.scale
+        self._fitted: tuple = (None, 0)     # 前に測ったときの中身と、その高さ
 
     def show_lots(self, lots: list, unit: str, reserves: Optional[list] = None) -> None:
         """lots は (買い +1 / 売り建て -1, 建てた日, 数量, 価格の文字, 今の損益, 呼び名)。
@@ -120,18 +123,28 @@ class Holdings(QtWidgets.QScrollArea):
                        + "".join(f"<div style='font-size:{small + 1}px; color:#333;'>{text}</div>"
                                  for text in self.reserves))
         return fonts.sized(head + (f"<table width='100%' cellspacing='0' cellpadding='0'>{rows}</table>" if rows else "")
-                           + waiting)
+                           + waiting, self.scale)
 
-    def fit(self, width: int, room: int) -> None:
-        """幅 width、高さ room までに収める。"""
-        for size, single in self.SIZES:
+    def fit(self, width: int, room: int, scale: float = 0) -> None:
+        """幅 width、高さ room までに収める。scale は文字の倍率。"""
+        self.scale = scale or fonts.scale
+        key = (width, room, self.scale, self.unit, tuple(self.lots), tuple(self.reserves))
+        if key == self._fitted[0]:      # 何百件もあると測るのに時間がかかるので、同じなら測り直さない
+            self.setFixedHeight(self._fitted[1])
+            return
+        sizes = self.SIZES
+        if (len(self.lots) + len(self.reserves)) * fonts.px(sizes[-1][0], self.scale) > room:   # どう詰めても入らない
+            sizes, size, single = (), *sizes[-1]
+            height = max(room, 70)
+        for size, single in sizes:
             self.label.setText(self._html(size, single))
             height = self.label.heightForWidth(width) if self.label.hasHeightForWidth() else self.label.sizeHint().height()
             if height + 4 <= room:
                 break
         else:
             self.label.setText(self._html(size, single, True))
-        self.setFixedHeight(min(height + 4, max(room, 70)))
+        self._fitted = key, min(height + 4, max(room, 70))
+        self.setFixedHeight(self._fitted[1])
 
 
 class LotRow(QtWidgets.QFrame):
@@ -151,7 +164,7 @@ class LotRow(QtWidgets.QFrame):
         fonts.style(text, "color:black; font-size:13px;")
         text.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.quantity = QtWidgets.QSpinBox()
-        self.quantity.setRange(unit, qty)
+        self.quantity.setRange(min(unit, qty), qty)
         self.quantity.setSingleStep(unit)
         self.quantity.setGroupSeparatorShown(True)
         self.quantity.setValue(qty)
@@ -180,9 +193,15 @@ class ActionBox(FloatingBox):
             label.setTextFormat(QtCore.Qt.TextFormat.RichText)
             label.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
             label.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.compact = False    # 場所が足りないときの、詰めた並べ方
+        self.money = QtWidgets.QBoxLayout(QtWidgets.QBoxLayout.Direction.TopToBottom)
+        self.money.setSpacing(6)
+        self.money.addWidget(self.total)
+        self.money.addWidget(self.gain)
+        self._money = {}
         self.show_total(0)
         self.show_gain(None)
-        grid = QtWidgets.QGridLayout()
+        grid = self.grid = QtWidgets.QGridLayout()
         grid.setSpacing(8)
         self.buttons = {}
         for n, (name, text, color) in enumerate(BUTTONS):
@@ -214,8 +233,7 @@ class ActionBox(FloatingBox):
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(10, 6, 10, 10)
         layout.setSpacing(6)
-        layout.addWidget(self.total)
-        layout.addWidget(self.gain)
+        layout.addLayout(self.money)
         layout.addWidget(self.title)
         layout.addLayout(grid)
         layout.addLayout(more)
@@ -242,15 +260,16 @@ class ActionBox(FloatingBox):
         """練習を始めてからの損益。確定した分と含み損益の合計で、percent は入金額に対する割合。"""
         self._show_money(self.total, "全体の損益", f"{percent:+.2%}", value)
 
-    @staticmethod
-    def _show_money(label: QtWidgets.QLabel, name: str, note: str, value: float) -> None:
+    def _show_money(self, label: QtWidgets.QLabel, name: str, note: str, value: float) -> None:
+        self._money[label] = name, note, value
         amount = round(value)
         color = GAIN if amount > 0 else LOSS if amount < 0 else EVEN
         number = f"{amount:+,}" if amount else "0"
+        small, big = (12, 20) if self.compact else (14, 32)
         label.setText(fonts.sized(
-            f"<span style='color:#333; font-size:14px; font-weight:bold;'>{name}</span>"
-            f"<span style='color:{color}; font-size:14px;'>　{note}</span><br>"
-            f"<span style='color:{color}; font-size:32px; font-weight:800;'>{number}円</span>"))
+            f"<span style='color:#333; font-size:{small}px; font-weight:bold;'>{name}</span>"
+            f"<span style='color:{color}; font-size:{small}px;'>　{note}</span><br>"
+            f"<span style='color:{color}; font-size:{big}px; font-weight:800;'>{number}円</span>", self._limit()))
 
     def show_holdings(self) -> None:
         """保有中の建玉をすべて、箱のいちばん下に出す。"""
@@ -540,16 +559,45 @@ class ActionBox(FloatingBox):
         self.open("")
         self.practice.window.chart.setFocus()
 
+    def _limit(self) -> float:
+        """この箱の文字の倍率。詰めるときは、大きくしすぎない。"""
+        return min(fonts.scale, COMPACT_SCALE) if self.compact else fonts.scale
+
+    def _arrange(self, compact: bool) -> QtCore.QSize:
+        """並べ方を決めて、建玉の欄を除いた大きさを返す。"""
+        if compact != self.compact:
+            self.compact = compact
+            direction = QtWidgets.QBoxLayout.Direction
+            self.money.setDirection(direction.LeftToRight if compact else direction.TopToBottom)
+            self.title.setVisible(not compact)
+            self.layout().setSpacing(3 if compact else 6)
+            self.grid.setSpacing(4 if compact else 8)
+            for button in (self.reserve, self.run, self.cancel, self.finish):
+                button.setMinimumHeight(28 if compact else 34)
+            for button in self.buttons.values():
+                button.setMinimumHeight(38 if compact else 48)
+            for label, shown in list(self._money.items()):
+                self._show_money(label, *shown)
+        fonts.restyle(self, self._limit())
+        self.layout().invalidate()
+        self.layout().activate()
+        return self.layout().totalSizeHint()
+
     def fit(self) -> None:
         # 表示前の部品は大きさに数えられないので、先に表示してから測る
         for i in range(self.area.count()):
             self.area.itemAt(i).widget().show()
         self.held.setFixedHeight(0)  # ほかの部品の高さを先に決め、残りを建玉に使う
-        self.layout().invalidate()
-        self.layout().activate()
-        hint = self.layout().totalSizeHint()
+        room = self.parentWidget().height()
+        hint = self._arrange(self.compact)
+        if not self.compact and hint.height() > room:       # 「買う」「売る」などが画面の外に出ないように詰める
+            hint = self._arrange(True)
+        elif self.compact:
+            hint = self._arrange(False)
+            if hint.height() > room:
+                hint = self._arrange(True)
         margins = self.layout().contentsMargins()
-        self.held.fit(hint.width() - margins.left() - margins.right() - 4, self.parentWidget().height() - hint.height())
+        self.held.fit(hint.width() - margins.left() - margins.right() - 4, room - hint.height(), self._limit())
         self.layout().invalidate()
         self.layout().activate()
         self.adjustSize()

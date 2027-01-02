@@ -1,13 +1,19 @@
 """バグチェックで見つかった不具合が、戻ってこないことを確かめる。"""
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 import time
 import unittest
+from fractions import Fraction
+from pathlib import Path
 from unittest import mock
 
 import test_practice as tp  # QT_QPA_PLATFORM もここで決まる
 from PySide6 import QtCore, QtWidgets
 
+from kabutrainer import jump as jp
 from kabutrainer import position as ps
 from kabutrainer import practice as pr
 from kabutrainer import rules as rl
@@ -64,7 +70,153 @@ class TestLots(unittest.TestCase):
                 s._check_lots(sum(q for _d, q in lots), lots, costs, True)
 
 
+class TestSplit(unittest.TestCase):
+    def test_ratio(self):
+        for old, new, times in ((2000, 1000, 2), (2000, 400, 5), (1500, 1000, Fraction(3, 2)), (100, 1000, Fraction(1, 10)),
+                                (2000, 2000, None), (2000, 1985, None), (2000, 1913.7, None), (2000, 0, None)):
+            self.assertEqual(pr.split_ratio(old, new), times, (old, new))
+
+    def test_money_does_not_change(self):
+        s, b, costs = tp.session(cash=5_000_000), tp.bars([2000, 2000, 2000, 2100, 2200, 2200]), pr.Costs()
+        s.advance(b, 300, "", costs, mode="open")
+        s.advance(b, -100, "", costs, mode="open", credit=True)
+        s.place(-300, pr.STOP, 1800, "close", costs)
+        before, profit = s.account(costs), s.profit(2000, 1.0, costs)
+        half = tp.bars([1000, 1000, 1000, 1050, 1100, 1100])
+        at = {x.date.isoformat(): x for x in half}.get
+        self.assertEqual(s.split_since(at), 2)
+        s.split(s.split_since(at))
+        after = s.account(costs)
+        self.assertEqual([lot[1] for lot in after.lots], [lot[1] * 2 for lot in before.lots])
+        self.assertAlmostEqual(after.cash, before.cash)
+        self.assertAlmostEqual(s.profit(1000, 1.0, costs), profit)
+        self.assertEqual((s.reserves[0].order, s.reserves[0].price), (-600, 900))
+        s.advance(half, 0, "", costs)
+        self.assertFalse(s.reserves[0].fill_date)            # 分割しただけでは、逆指値は約定しない
+
+
+class TestBadRules(unittest.TestCase):
+    def test_bad_numbers_are_refused(self):
+        good = rl.Rulebook(rules=[rl.Rule("no_buy", "close", 0, "gt", "sma", 25)]).to_dict()
+        self.assertEqual(len(rl.Rulebook.from_dict(good).rules), 1)
+        for bad in (float("nan"), float("inf"), "25", None):
+            with self.assertRaises(ValueError):
+                rl.Rulebook.from_dict({**good, "rules": [{**good["rules"][0], "right_n": bad}]})
+            steps = [dict(x) for x in good["methods"][0]["steps"]]
+            steps[1] = {**steps[1], "signal": {**steps[1]["signal"], "right_n": bad}}
+            with self.assertRaises(ValueError):
+                rl.Rulebook.from_dict({**good, "methods": [{**good["methods"][0], "steps": steps}]})
+        steps = [{k: v for k, v in x.items() if k != "signal"} for x in good["methods"][0]["steps"]]
+        book = rl.Rulebook.from_dict({**good, "methods": [{**good["methods"][0], "steps": steps}]})
+        self.assertIsNone(book.methods[0].steps[1].signal)   # 合図がなければ、自分で判断する段階とみなす
+
+
+class TestOnlyOne(unittest.TestCase):
+    def test_second_window_does_not_open(self):
+        code = """
+import sys
+from pathlib import Path
+from unittest import mock
+from PySide6 import QtCore, QtWidgets
+from kabutrainer.ui import main_window as mw
+app = QtWidgets.QApplication([])
+lock = QtCore.QLockFile(str(Path(sys.argv[1]) / "app.lock"))
+assert lock.tryLock(0)
+with mock.patch.object(mw, "MainWindow", side_effect=AssertionError), \\
+        mock.patch.object(QtWidgets.QMessageBox, "information") as told:
+    assert mw.run(Path(sys.argv[1]) / "p.sqlite3") == 0
+assert "すでに開いています" in told.call_args[0][2]
+"""
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            done = subprocess.run([sys.executable, "-X", "utf8", "-c", code, folder], capture_output=True,
+                                  cwd=Path(__file__).parents[1], env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
+        self.assertEqual(done.returncode, 0, done.stderr.decode("utf-8", "replace"))
+
+
 class TestScreen(tp.TestPracticeScreen):
+    def test_split_while_practicing(self):
+        self.start()
+        practice = self.win.practice
+        practice.set_order(1, 300, "open")
+        practice.next_day()
+        practice.place_reserve(-1, pr.STOP, practice.latest_price()[0] * 0.5, 300, "close")
+        profit = practice.session.profit(*practice.latest_price(), practice.costs)
+        store = practice.store
+        store.write_bars("7203.T", [type(b)(b.date, b.open / 2, b.high / 2, b.low / 2, b.close / 2, b.volume * 2)
+                                    for b in store.bars("7203.T")], replace_all=True)
+        self.win.reload()
+        self.assertIn("2倍", self.warnings[-1])
+        self.assertEqual(practice.holdings(1)[0][1], 600)
+        self.assertAlmostEqual(practice.session.profit(*practice.latest_price(), practice.costs), profit)
+        count = len(self.warnings)
+        self.win.reload()                                       # 2度は直さない
+        self.assertEqual((practice.holdings(1)[0][1], len(self.warnings)), (600, count))
+        self.assertEqual(len(list(practice.files.folder.glob("*.before-split"))), 1)
+        practice.next_day()
+        self.assertTrue(practice.session.reserves[0].waiting)
+
+    def test_failed_save_is_told_once_and_practice_goes_on(self):
+        self.start()
+        practice = self.win.practice
+        with mock.patch.object(practice.files, "save", side_effect=PermissionError("だめ")):
+            practice.next_day()
+            practice.next_day()
+        told = [x for x in self.warnings if "保存できませんでした" in x]
+        self.assertEqual((len(told), len(practice.session.days)), (1, 2))
+        self.assertEqual(self.win.chart.data.dates[-1], practice.session.current_date)
+        practice.next_day()
+        self.assertEqual(len(practice.files.load_all()[0].days), 3)
+
+    def test_margin_call_after_moving_many_days(self):
+        for move in ("jump", "run"):
+            with self.subTest(move):
+                self.start()
+                practice = self.win.practice
+                practice.costs.margin_keep = 10 ** 6            # 建玉があれば、必ず下回る
+                practice.set_order(-1, 100, "open", credit=True)
+                practice.next_day()
+                with mock.patch.object(practice, "_warn_near_order") as near:
+                    if move == "jump":
+                        practice.jump(practice.bars(practice.session, False)[-2].date)
+                    else:
+                        practice.run_until(jp.Conditions(most=3))
+                self.assertIn("追証", near.call_args[0][0])
+                practice.close_session()
+
+    def test_buttons_stay_inside_with_big_letters(self):
+        self.start()
+        practice, box = self.win.practice, self.win.action_box
+        practice.set_order(1, 300, "open")
+        practice.next_day()
+        self.win.show()
+        for scale, size in ((2.0, (1280, 745)), (1.8, (1366, 728)), (1.4, (900, 710)), (1.0, (1280, 800))):
+            self.win.set_font_scale(scale)
+            self.win.resize(*size)
+            for _ in range(3):
+                self.app.processEvents()
+            for button in (*box.buttons.values(), box.reserve, box.run, box.cancel, box.finish):
+                bottom = button.mapTo(self.win.chart, QtCore.QPoint(0, button.height())).y()
+                self.assertLessEqual(bottom, self.win.chart.height(), (scale, button.text()))
+        self.assertFalse(box.compact)                           # 場所があれば、元の大きさに戻る
+        self.win.set_font_scale(1.0)
+
+    def test_hundreds_of_lots_stay_quick(self):
+        held = self.win.action_box.held
+        held.show_lots([(1, f"2025-01-{n % 28 + 1:02}", 100, "1,000", 5, "現物買い") for n in range(400)], "株")
+        began = time.perf_counter()
+        for _ in range(8):
+            held.fit(300, 200)
+        self.assertLess(time.perf_counter() - began, 2.0)       # 直す前は10秒以上
+        self.assertIn("400件", held.label.text())
+
+    def test_huge_outlook_days_do_not_stop_the_start(self):
+        self.win.settings.setValue("outlook_days", "999999999999999999999")
+        self.win.settings.sync()
+        other = MainWindow(self.db)
+        self.assertEqual(other.practice.panel.outlook_days.currentData(), 20)
+        other.close()
+
     def start_again(self):
         self.win.practice._confirm = lambda text: True
         self.win.practice.next_amount = 1_000_000

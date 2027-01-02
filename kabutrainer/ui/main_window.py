@@ -877,6 +877,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def reload(self, keep_width: bool = False) -> None:
         """銘柄一覧と、表示中の銘柄のチャートを読み直す。"""
+        split = self.practice.match_split()
         self.symbols = self.store.symbols()
         self.model.quotes = self.practice.quotes()
         keep = self.current.symbol if self.current else None
@@ -892,6 +893,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.update_action_box()
         if not self.symbols:
             self.title.setText("まだ株価データがありません。「ファイル」タブの「株価データの更新」から取得できます。")
+        if split:
+            self.practice.warn(split)
 
     def _filter(self, text: str) -> None:
         symbols = self.symbols
@@ -1057,6 +1060,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self.refresher = None
         self.model.quotes = self.practice.quotes()
         self.list.viewport().update()
+        session = self.practice.session
+        if self.practice.active and session.symbol == symbol:
+            self.reload(keep_width=True)     # 株式分割で株価が直されていれば、練習の記録も合わせる
         if self.current and self.current.symbol == symbol:
             self._show(self.current)
             if code != 0:
@@ -1243,6 +1249,13 @@ def run(db: Path) -> int:
     icon = Path(__file__).resolve().parents[1] / "assets" / "app_icon.png"
     if icon.exists():
         app.setWindowIcon(QtGui.QIcon(str(icon)))  # Dock・タスクバー・ウィンドウのアイコン
+    lock = QtCore.QLockFile(str(db.parent / "app.lock"))
+    lock.setStaleLockTime(0)        # 時間では外さない。前回が異常終了していれば、Qt が見分けて外す
+    if not lock.tryLock(300) and lock.error() == QtCore.QLockFile.LockError.LockFailedError:
+        QtWidgets.QMessageBox.information(
+            None, APP_TITLE, f"{APP_TITLE} は、すでに開いています。\n"
+            "2つ同時に使うと、練習の記録が古いほうで上書きされるため、1つだけ開けるようにしています。")
+        return 0
     window = MainWindow(db, auto_refresh=True)
     window.file_mode = True
     window.show()

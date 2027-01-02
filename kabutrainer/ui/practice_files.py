@@ -409,7 +409,7 @@ class PracticeFiles(QtCore.QObject):
         w.shape_book.replace(drawings)
         w.chart.release()
         if session is not None:
-            p.files.save(session)
+            p.save(session)
         p._open(session)
         self._set_document(path)
         self._restore_view(data.get("view") or {})
