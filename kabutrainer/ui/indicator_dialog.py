@@ -23,15 +23,22 @@ class IndicatorDialog(QtWidgets.QDialog):
         for key in ind.AVERAGES:
             menu.addAction(ind.SPECS[key].label, lambda k=key: self.add_average(k))
         self.add.setMenu(menu)
+        self.more = QtWidgets.QPushButton("ほかの指標を追加")
+        menu = QtWidgets.QMenu(self.more)
+        for spec in ind.SPECS.values():
+            if spec.key not in ind.AVERAGES:
+                menu.addAction(spec.label, lambda k=spec.key: self.add_other(k))
+        self.more.setMenu(menu)
         self.remove = QtWidgets.QPushButton()
         self.remove.clicked.connect(self.remove_current)
         self.count = QtWidgets.QLabel()
-        for b in (self.add, self.remove):
+        for b in (self.add, self.more, self.remove):
             b.setAutoDefault(False)
         left = QtWidgets.QVBoxLayout()
         left.addWidget(self.list)
         left.addWidget(self.count)
         left.addWidget(self.add)
+        left.addWidget(self.more)
         left.addWidget(self.remove)
 
         self.form_box = QtWidgets.QScrollArea()
@@ -67,6 +74,11 @@ class IndicatorDialog(QtWidgets.QDialog):
         row = max((n + 1 for n, i in enumerate(self.items) if i.key in ind.AVERAGES), default=0)
         self.items.insert(row, new)
         self._fill(row)
+
+    def add_other(self, key: str) -> None:
+        """移動平均線でない指標を最後に足す。σの違うバンドのように、同じ指標を2つ出すこともできる。"""
+        self.items.append(ind.Indicator.new(key))
+        self._fill(len(self.items) - 1)
 
     def remove_current(self) -> None:
         row = self.list.currentRow()

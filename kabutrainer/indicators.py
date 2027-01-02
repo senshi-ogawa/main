@@ -161,46 +161,46 @@ def _n(p: Dict[str, float], key: str = "period") -> int:
     return int(p[key])
 
 
-def _ma_spec(key: str, label: str, func) -> Spec:
+def _ma_spec(key: str, label: str, short: str, func) -> Spec:
     return Spec(key, label, OVERLAY, (_period(25),), (Line("値", "#e08a00"),),
                 lambda d, p: [func(d.close, _n(p))],
-                lambda p: f"{key.upper()} {_n(p)}")
+                lambda p: f"{short} {_n(p)}")
 
 
 SPECS: Dict[str, Spec] = {s.key: s for s in (
-    _ma_spec("sma", "移動平均線（SMA）", sma),
-    _ma_spec("ema", "指数平滑移動平均線（EMA）", ema),
-    _ma_spec("wma", "加重移動平均線（WMA）", wma),
+    _ma_spec("sma", "移動平均線（SMA）", "移動平均", sma),
+    _ma_spec("ema", "指数平滑移動平均線（EMA）", "指数平均", ema),
+    _ma_spec("wma", "加重移動平均線（WMA）", "加重平均", wma),
     Spec("bb", "ボリンジャーバンド", OVERLAY,
          (_period(20), Param("sigma", "σ", 2.0, 0.5, 5.0, 1)),
-         (Line("中心", "#777777", 1.0), Line("上", "#2a7f9e", 1.0), Line("下", "#2a7f9e", 1.0)),
+         (Line("中心線", "#777777", 1.0), Line("上の線", "#2a7f9e", 1.0), Line("下の線", "#2a7f9e", 1.0)),
          lambda d, p: bollinger(d.close, _n(p), p["sigma"]),
-         lambda p: f"BB {_n(p)} {p['sigma']:g}σ"),
+         lambda p: f"ボリンジャーバンド（{_n(p)}・{p['sigma']:g}σ）"),
     Spec("sar", "パラボリックSAR", OVERLAY,
          (Param("step", "加速因数", 0.02, 0.001, 0.5, 3), Param("max", "上限", 0.2, 0.01, 1.0, 2)),
          (Line("SAR", "#b0306a", 3.0, "dots"),),
          lambda d, p: [parabolic_sar(d.high, d.low, p["step"], p["max"])],
-         lambda p: f"SAR {p['step']:g} {p['max']:g}"),
+         lambda p: f"パラボリックSAR（{p['step']:g}・{p['max']:g}）"),
     Spec("ichimoku", "一目均衡表", OVERLAY,
-         (_period(9, "tenkan", "転換線"), _period(26, "kijun", "基準線"), _period(52, "senkou", "先行B")),
-         (Line("転換", "#d6303a", 1.0), Line("基準", "#1f6fc4", 1.0), Line("先行A", "#2c9a57", 1.0),
-          Line("先行B", "#a0522d", 1.0), Line("遅行", "#8a4fc0", 1.0)),
+         (_period(9, "tenkan", "転換線"), _period(26, "kijun", "基準線"), _period(52, "senkou", "先行スパンB")),
+         (Line("転換線", "#d6303a", 1.0), Line("基準線", "#1f6fc4", 1.0), Line("先行スパンA", "#2c9a57", 1.0),
+          Line("先行スパンB", "#a0522d", 1.0), Line("遅行スパン", "#8a4fc0", 1.0)),
          lambda d, p: ichimoku(d.high, d.low, d.close, _n(p, "tenkan"), _n(p, "kijun"), _n(p, "senkou")),
-         lambda p: f"一目 {_n(p, 'tenkan')}・{_n(p, 'kijun')}・{_n(p, 'senkou')}"),
+         lambda p: f"一目均衡表（{_n(p, 'tenkan')}・{_n(p, 'kijun')}・{_n(p, 'senkou')}）"),
     Spec("volume", "出来高", PANE, (), (Line("出来高", "#9a9a9a", 1.0, "bars"),),
          lambda d, p: [d.volume], lambda p: "出来高"),
     Spec("rsi", "RSI", PANE, (_period(14),), (Line("RSI", "#8a4fc0"),),
-         lambda d, p: [rsi(d.close, _n(p))], lambda p: f"RSI {_n(p)}"),
+         lambda d, p: [rsi(d.close, _n(p))], lambda p: f"RSI（{_n(p)}）"),
     Spec("macd", "MACD", PANE,
          (_period(12, "fast", "短期"), _period(26, "slow", "長期"), _period(9, "signal", "シグナル")),
          (Line("MACD", "#1f6fc4"), Line("シグナル", "#e08a00"), Line("差", "#b5b5b5", 1.0, "bars")),
          lambda d, p: macd(d.close, _n(p, "fast"), _n(p, "slow"), _n(p, "signal")),
-         lambda p: f"MACD {_n(p, 'fast')}・{_n(p, 'slow')}・{_n(p, 'signal')}"),
+         lambda p: f"MACD（{_n(p, 'fast')}・{_n(p, 'slow')}・{_n(p, 'signal')}）"),
     Spec("stoch", "ストキャスティクス", PANE,
          (_period(14), _period(3, "smooth", "平滑"), _period(3, "d", "%D")),
          (Line("%K", "#1f6fc4"), Line("%D", "#e08a00")),
          lambda d, p: stochastics(d.high, d.low, d.close, _n(p), _n(p, "smooth"), _n(p, "d")),
-         lambda p: f"ストキャス {_n(p)}・{_n(p, 'smooth')}・{_n(p, 'd')}"),
+         lambda p: f"ストキャスティクス（{_n(p)}・{_n(p, 'smooth')}・{_n(p, 'd')}）"),
 )}
 
 
