@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 import unittest
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 from unittest import mock
@@ -13,6 +14,7 @@ from unittest import mock
 import test_practice as tp  # QT_QPA_PLATFORM もここで決まる
 from PySide6 import QtCore, QtWidgets
 
+from kabutrainer import drawings as dr
 from kabutrainer import jump as jp
 from kabutrainer import position as ps
 from kabutrainer import practice as pr
@@ -155,6 +157,85 @@ class TestScreen(tp.TestPracticeScreen):
         self.assertEqual(len(list(practice.files.folder.glob("*.before-split"))), 1)
         practice.next_day()
         self.assertTrue(practice.session.reserves[0].waiting)
+
+    def test_practice_without_prices_is_not_opened(self):
+        self.start()
+        practice = self.win.practice
+        practice.next_day()
+        kept = practice.session
+        for symbol, interval in (("9999.T", "1d"), ("7203.T", "1h")):
+            lost = replace(kept, id="lost" + symbol[:4], symbol=symbol, interval=interval)
+            practice.files.save(lost)
+            practice._open(lost)
+            self.assertIn("データがありません", self.warnings[-1])
+            self.assertIs(practice.session, kept)
+            practice.files.set_current(lost)
+            other = MainWindow(self.db)                          # 前は、ここで落ちて起動できなくなった
+            self.assertIsNone(other.practice.session)
+            other.close()
+
+    def test_old_file_does_not_take_back_the_list(self):
+        self.start()
+        files, practice, path = self.win.documents, self.win.practice, self.db.parent / "a.kabu"
+        practice.next_day()
+        files.save(path)
+        files.open(path)
+        self.assertEqual(len(practice.files.load_all()), 1)      # 同じ内容なら増えない
+        for _ in range(5):
+            practice.next_day()
+        files.open(path)
+        self.assertEqual(len(practice.session.days), 1)
+        self.assertEqual(sorted(len(s.days) for s in practice.files.load_all()), [1, 6])
+        self.assertIn("別の練習として", self.win.status.text())
+        files.open(path)
+        self.assertEqual(len(practice.files.load_all()), 2)      # 開き直しても増えない
+        for _ in range(2):
+            practice.next_day()
+        files.save(path)
+        files.open(path)
+        self.assertEqual(len(practice.files.load_all()), 2)
+
+    def test_undo_after_the_next_day(self):
+        self.start()
+        chart, practice = self.win.chart, self.win.practice
+        chart.shapes = [dr.Shape(dr.HLINE, [(chart.data.dates[5], 120.0)])]
+        chart._changed()
+        chart.shapes = []
+        chart._changed()
+        practice.next_day()
+        self.assertTrue(chart.undo_shapes())
+        self.assertEqual(len(chart.shapes), 1)
+        practice.next_day()
+        self.assertEqual(len(chart.shapes), 1)
+        self.win.documents.new()
+        self.assertFalse(chart.undo_shapes())                    # 別の練習には持ち越さない
+
+    def test_escape_while_dragging_a_shape_puts_it_back(self):
+        self.start()
+        chart = self.win.chart
+        chart.shapes = [dr.Shape(dr.HLINE, [(chart.data.dates[5], 120.0)])]
+        chart._changed()
+        chart._select(chart.shapes[0])
+        a, b = QtCore.QPointF(5, 120), QtCore.QPointF(5, 150)
+        chart._drag = chart.shapes[0], None, chart.shapes[0].positions(chart.data.dates)
+        chart._swept(True, a, b, False, False)
+        self.assertEqual(chart.shapes[0].points[0][1], 150)
+        chart.release()
+        self.assertEqual(chart.shapes[0].points[0][1], 120)
+        chart._swept(True, a, b, False, True)
+        self.assertEqual(chart.shapes[0].points[0][1], 120)
+        self.assertIsNone(chart.selection)
+        chart.undo_shapes()
+        self.assertEqual(chart.shapes, [])
+
+    def test_export_in_yen_while_practicing(self):
+        s, b = tp.session(), tp.bars([1.10, 1.10, 1.12, 1.12])
+        s.symbol, s.kind, s.unit = "EURUSD=X", "fx", 1000
+        costs, rate = pr.Costs(spreads={}), lambda d, opening=False: 150.0
+        s.advance(b, 1000, "", costs, rate)
+        s.advance(b, 0, "", costs, rate)
+        text = pr.export_text(s, b, costs, rate_of=rate)
+        self.assertIn("最終の損益: +153,000円", text)   # 1,000通貨 × (2.12 - 1.10) × 150円
 
     def test_failed_save_is_told_once_and_practice_goes_on(self):
         self.start()

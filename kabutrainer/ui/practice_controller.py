@@ -58,6 +58,8 @@ class PracticeController(QtCore.QObject):
         self.method_days: dict = {}  # 日ごとの、手法の型と違うところ
         self.rule_mode = "表示"
         self.session: Optional[pr.Session] = self.files.current()
+        if self.session is not None and self.trouble(self.session):
+            self.session = None     # 株価がなくなった練習では開けない。記録は「取引の一覧」に残る
         self.save_failed = False
         self.order_side = 0  # +1 買い / -1 売り
         self.memo_mode = "全文"
@@ -132,6 +134,22 @@ class PracticeController(QtCore.QObject):
         """練習で使う足。upto なら練習日まで。"""
         end = session.current_date if upto else None
         return self.store.hours(session.symbol, end=end) if session.hourly else self.store.bars(session.symbol, end=end)
+
+    def trouble(self, session: pr.Session) -> str:
+        """この取引を開けない理由。開けるなら空。"""
+        try:
+            bars = self.bars(session)
+        except (KeyError, ValueError, TypeError, AttributeError):    # 銘柄がないか、記録の日付がおかしい
+            bars = []
+        if not bars or all(s.symbol != session.symbol for s in self.store.symbols(active_only=False)):
+            return (f"{session.code} {session.name} の{'1時間足' if session.hourly else '株価'}データがありません。"
+                    "「株価データの更新」で" + ("「1時間足も取得する」に印を付けて" if session.hourly else "")
+                    + "取得してから開いてください。")
+        try:
+            self.rate(bars[-1].date, symbol=session.symbol)
+        except ValueError as e:
+            return str(e)
+        return ""
 
     @property
     def hourly(self) -> bool:
@@ -239,6 +257,10 @@ class PracticeController(QtCore.QObject):
         self._open(session, keep_width)
 
     def _open(self, session: Optional[pr.Session], keep_width: bool = False) -> None:
+        trouble = self.trouble(session) if session is not None else ""
+        if trouble:
+            self.warn(trouble)
+            return
         documents = getattr(self.window, "documents", None)     # 起動の途中ではまだない
         if documents and self.session and (session is None or session.id != self.session.id):
             documents.detach()
@@ -1047,8 +1069,9 @@ class PracticeController(QtCore.QObject):
             if self.active:
                 if date <= hr.day_of(self.session.current_date, self.session.fx):
                     self.warn("練習日より前には戻れません。")
-                elif self._confirm(f"{date:%Y/%m/%d} まで進みます。途中は「何もしない」になります。"
-                                   "よろしいですか？"):
+                elif self._confirm(f"{date:%Y/%m/%d} まで進みます。"
+                                   + ("入力中の注文は、次の足で出します。その後は" if self.panel.quantity.value() else "途中は")
+                                   + "「何もしない」になります。よろしいですか？"):
                     self.jump(date)
                 return
             amount = self._ask_amount("架空口座への入金", 1_000_000)

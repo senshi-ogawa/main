@@ -972,7 +972,7 @@ class MainWindow(QtWidgets.QMainWindow):
         hourly = self.interval == hr.HOUR
         data = ChartData.from_bars(hr.visible(self.store, symbol.symbol, self.interval, cutoff, symbol.kind == "fx"))
         self.chart.limit = cutoff if hr.is_hourly(cutoff) else None
-        self.chart.set_shapes(self.shape_book.get(symbol.symbol))
+        self.chart.set_shapes(self.shape_book.get(symbol.symbol), symbol.symbol)
         self.chart.set_notes(*self.practice.notes(symbol, data.dates), self.practice.memo_mode)
         self.chart.level = self.practice.break_even(symbol)
         self.title.setText("  ".join(

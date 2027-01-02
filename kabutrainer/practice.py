@@ -785,6 +785,18 @@ class SessionFiles:
                 continue
         return out
 
+    def put_aside(self, session: Session) -> bool:
+        """session を記録すると、もっと先へ進めた記録が消えるときは、別の練習として残す。残したら True。"""
+        old = next((s for s in self.load_all() if s.id == session.id), None)
+        if old is None:
+            return False
+        same = replace(old, basis=session.basis) == session
+        if same or (not old.ended and len(old.days) < len(session.days)
+                    and old.days == session.days[:len(old.days)]):
+            return False        # 同じか、session のほうが先へ進んでいる
+        self.save(replace(old, id=uuid.uuid4().hex))
+        return True
+
     def exists(self, session_id: str) -> bool:
         return (self.folder / f"{session_id}.json").exists()
 
@@ -869,7 +881,7 @@ def export_text(session: Session, bars: Sequence[Bar], costs: Costs,
     end = session.ended or session.current
     upto = [b for b in bars if session.start <= b.date.isoformat() <= end]
     price = session.final_price if session.ended else upto[-1].close
-    rate = session.final_rate
+    rate = session.final_rate if session.ended else rate_of(upto[-1].date, False)
     a = session.account(costs)
     lines = [
         "この取引を評価してください。", "",

@@ -330,11 +330,13 @@ class ChartView(QtWidgets.QWidget):
         self.keep_tool = False               # 1つ描いても道具を選んだままにする
         self.ask_text: Callable[[str], str] = lambda text: text  # 文字を入力してもらう
         self._undo: list = []
+        self._shapes_owner = ""     # 図形がどの銘柄のものか
         self._before: list = []              # 最後に保存したときの図形
         self._hover: Optional[int] = None    # カーソルのある足
         self.pinned: Optional[dt.date] = None  # 縦の線を残している日
         self._layer: Optional[ShapeLayer] = None
         self.limit = None  # これより先に描いた図形を出さない時刻。None なら最後の足まで
+        self._drag_off = False      # 図形を動かしている途中で取りやめた。指を離すまで何もしない
         self._drag = None  # 動かしている図形: (図形, 動かす点の番号, 始めの位置)
         self.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
 
@@ -800,11 +802,21 @@ class ChartView(QtWidgets.QWidget):
 
     # --- 図形 ---
 
-    def set_shapes(self, shapes: List[dr.Shape]) -> None:
-        """銘柄の図形を入れ替える。次の set_data から表示する。"""
-        self.shapes = list(shapes)
-        self._undo, self._before = [], self._copies()
+    def set_shapes(self, shapes: List[dr.Shape], owner: str = "") -> None:
+        """銘柄 owner の図形を入れ替える。次の set_data から表示する。
+
+        1日進めるなど、同じ銘柄を読み直しただけのときは、「元に戻す」の履歴を残す。
+        """
+        same = bool(owner) and owner == self._shapes_owner and list(shapes) == self.shapes
+        self.shapes, self._shapes_owner = list(shapes), owner
+        if not same:
+            self._undo = []
+        self._before = self._copies()
         self._select(None)
+
+    def forget_undo(self) -> None:
+        """「元に戻す」の履歴を捨てる。別の練習に入れ替えたとき。"""
+        self._undo = []
 
     def _copies(self) -> List[dr.Shape]:
         return [replace(s, points=list(s.points)) for s in self.shapes]
@@ -901,6 +913,13 @@ class ChartView(QtWidgets.QWidget):
     def release(self) -> bool:
         """描画の道具、選んだ範囲、縦の線、図形の選択をすべて解除する。何もなければ False。"""
         found = bool(self.tool or self.selection or self.pinned or self.selected)
+        if self._drag is not None:      # 動かしかけの図形は、元の位置に戻す
+            shape = self._drag[0]
+            n = next((i for i, s in enumerate(self.shapes) if s is shape), None)
+            if n is not None and n < len(self._before):
+                shape.points = list(self._before[n].points)
+                self._draw_shapes()
+            self._drag_off = True
         self._drag = None
         if self.tool:
             self.set_tool("")
@@ -1023,6 +1042,10 @@ class ChartView(QtWidgets.QWidget):
 
     def _swept(self, main: bool, start, now, first: bool, last: bool) -> None:
         if not self.data:
+            return
+        if first:
+            self._drag_off = False
+        if self._drag_off:
             return
         if self.tool:
             if main:
