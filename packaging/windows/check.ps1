@@ -42,8 +42,9 @@ $p = Start-Process "$app\KabuTrainer.exe" -ArgumentList "selfcheck", "`"$out\sel
 Get-Content "$out\self\result.txt" -Encoding utf8
 Need ($p.ExitCode -eq 0) "練習と、裏の集計が動く"
 
-# 株価の取得。Yahoo 側に断られることがあるので、失敗しても止めない
-& "$app\KabuTrainerWorker.exe" --db "$out\net.sqlite3" update --symbols "7203.T,USDJPY=X" 2>&1 | Tee-Object "$out\update.txt"
+# 株価の取得。Yahoo 側に断られることがあるので、失敗しても止めない。
+# 取得した株価は、公開される確認結果 ($out) には入れない
+& "$app\KabuTrainerWorker.exe" --db "$env:TEMP\net.sqlite3" update --symbols "7203.T,USDJPY=X" 2>&1 | Tee-Object "$out\update.txt"
 Write-Host "株価の取得の終了コード: $LASTEXITCODE"
 
 # 上書きで入れ直しても、データは残る
