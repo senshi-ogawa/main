@@ -338,7 +338,7 @@ class PracticeFiles(QtCore.QObject):
         p, w = self.practice, self.window
         session = pr.Session.from_dict(data["session"]) if data.get("session") else None
         book = rl.Rulebook.from_dict(data["rulebook"])
-        costs = pr.Costs(**data["costs"])
+        costs = pr.costs_from_dict(data["costs"])
         drawings = ShapeBook.parse(data["drawings"])
         if session is not None:
             try:

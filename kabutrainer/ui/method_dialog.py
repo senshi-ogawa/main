@@ -149,8 +149,8 @@ class MethodDialog(QtWidgets.QDialog):
     def _changed(self, row: int) -> None:
         self._store()
         self.row = row
-        self.scroll.setEnabled(row >= 0)
-        if row < 0:
+        self.scroll.setEnabled(0 <= row < len(self.methods))
+        if not 0 <= row < len(self.methods):
             return
         m = self.methods[row]
         self.name.setText(m.name)
@@ -181,7 +181,9 @@ class MethodDialog(QtWidgets.QDialog):
         row, self.row = self.row, -1  # 消す型に、画面の内容を書き戻さない
         if row >= 0:
             del self.methods[row]
+            self.list.blockSignals(True)  # 消している途中の行番号で _changed を呼ばない
             self.list.takeItem(row)
+            self.list.blockSignals(False)
             self.row = -1
             self._changed(self.list.currentRow())
 

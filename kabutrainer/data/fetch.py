@@ -73,6 +73,9 @@ def normalize_frame(df: Optional[pd.DataFrame], hourly: bool = False) -> pd.Data
     if any(c not in df.columns for c in need):
         return pd.DataFrame()
     df = df.dropna(subset=need)
+    # Yahoo のデータには、値段が0の日や、高値・安値が始値・終値の外にない日が混ざることがある
+    df = df[(df[need] > 0).all(axis=1)]
+    df["high"], df["low"] = df[need].max(axis=1), df[need].min(axis=1)
     df["volume"] = df["volume"].fillna(0)
     df["splits"] = df["splits"].fillna(0)
     idx = pd.DatetimeIndex(df.index)
