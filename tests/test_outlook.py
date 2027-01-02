@@ -3,14 +3,18 @@ from __future__ import annotations
 
 import datetime as dt
 import unittest
+from pathlib import Path
 
 import numpy as np
 
 from test_practice import TestPracticeScreen, TOYOTA  # QT_QPA_PLATFORM もここで決まる
 
+from kabutrainer import analysis as an
 from kabutrainer import outlook as ol
+from kabutrainer import reasons as rs
 from kabutrainer.chart_data import ChartData
 from kabutrainer.data.store import Bar
+from kabutrainer.pattern_stats import PatternStats
 
 
 def walk(n: int, seed: int = 1) -> ChartData:
@@ -30,6 +34,7 @@ class TestOutlook(unittest.TestCase):
             look = ol.read(walk(2500), days)
             self.assertEqual(sum(s.count for s in look.scenarios), look.total)
             self.assertAlmostEqual(sum(s.base for s in look.scenarios), 1)
+            self.assertAlmostEqual(sum(s.share for s in look.scenarios), 1)
             shares = [s.share for s in look.scenarios]
             self.assertEqual(shares, sorted(shares, reverse=True))
             self.assertGreaterEqual(look.trial.tries, 20)
@@ -64,6 +69,43 @@ class TestOutlook(unittest.TestCase):
         self.assertIn("出せません", ol.to_html(None, [], flat, 1, 20))
 
 
+def found(name, direction, score=90, category=an.AVERAGE):
+    return an.Finding(category, name, score, direction, "読み方。続き", "")
+
+
+class TestReasons(unittest.TestCase):
+    def test_methods_decide_the_support(self):
+        flow = found("ゴールデンクロス（5日線と25日線）", 1)
+        hot = found("RSIの買われすぎ", -1, category=an.OSCILLATOR)
+        box = found("ボックス相場（レンジ）", 0, category=an.FORM)
+        down = found("下降トレンド", -1, category=an.TREND)
+        for items, best in (([flow], rs.UPWARD), ([down], rs.DOWNWARD), ([box], rs.SIDE), ([flow, hot], rs.DIP)):
+            share = rs.support(rs.reasons(items))
+            self.assertAlmostEqual(sum(share), 1)
+            self.assertEqual(share.index(max(share)), best)
+        self.assertEqual(rs.support([]), [0.2] * 5)
+        items = rs.reasons([flow, hot])
+        self.assertEqual([r.name for r in rs.backing(items, rs.DIP)], [flow.name, hot.name])
+        self.assertEqual(rs.backing(rs.reasons([flow]), rs.DIP), [])      # 目先の根拠がなければ出さない
+        self.assertEqual(items[0].why, "短い平均線が長い平均線を上に抜けた")
+        self.assertEqual(rs.reasons([found("新しい手法", 1)])[0].why, "読み方")
+        twice = rs.reasons([flow, found("パーフェクトオーダー（上昇）", 1, 80)])
+        self.assertEqual([r.weight for r in twice], [0.9, 0.4])           # 似た手法の2つ目は半分
+
+    def test_every_known_method_has_a_short_reason(self):
+        for key in PatternStats.load(Path("/なし")).data["patterns"]:
+            name, direction = key.rsplit("|", 1)
+            why = rs.reasons([found(name, int(direction))])[0].why
+            self.assertNotEqual(why, "読み方", key)
+            self.assertLessEqual(len(why), 30)
+
+    def test_methods_move_the_share(self):
+        base = np.array([0.33, 0.04, 0.37, 0.04, 0.22])
+        share = ol._blend(np.round(base * 50), base, [1, 0, 0, 0, 0])
+        self.assertEqual(share.argmax(), rs.UPWARD)
+        self.assertAlmostEqual(share.sum(), 1)
+
+
 class TestOutlookScreen(TestPracticeScreen):
     def test_tab(self):
         d = walk(900)
@@ -76,6 +118,7 @@ class TestOutlookScreen(TestPracticeScreen):
         panel.tabs.setCurrentWidget(panel.outlook_page)
         text = panel.outlook.text()
         self.assertIn("1位", text)
+        self.assertIn("根拠", text)
         self.assertEqual(len(p.outlook_data[0]), 701)     # 練習日より先の株価は渡さない
         p.next_day()
         self.assertNotEqual(panel.outlook.text(), text)
