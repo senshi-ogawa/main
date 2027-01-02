@@ -35,6 +35,7 @@ from .practice_controller import MEMO_MODES, RULE_MODES, PracticeController
 from .practice_files import PracticeFiles
 from .ribbon import Ribbon
 from .symbol_list import STAR, SymbolModel
+from .time_bar import TimeBar
 
 LAYOUT_VERSION = 2  # ボックスの作りを変えたら上げる (前の配置は読まずに初期配置にする)
 ROOT = Path(__file__).resolve().parents[2]
@@ -403,7 +404,13 @@ class MainWindow(QtWidgets.QMainWindow):
         periods.addStretch(1)
         main = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(main)
+        # スクロールバーの分だけ上下の余白を詰め、操作の箱に建玉が全部入る高さを残す
+        sides = layout.contentsMargins()
+        layout.setContentsMargins(sides.left(), 2, sides.right(), 3)
+        layout.setSpacing(3)
         layout.addWidget(self.chart, 1)
+        self.time_bar = TimeBar(self.chart)
+        layout.addWidget(self.time_bar)
         layout.addLayout(periods)
         self.setCentralWidget(main)
 

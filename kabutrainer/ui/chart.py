@@ -284,6 +284,7 @@ class ChartView(QtWidgets.QWidget):
     tool_changed = QtCore.Signal(str)        # 描画の道具 ("" は選択)
     level_moved = QtCore.Signal(float)       # 「損益ゼロ」の札を動かし終えた
     shape_selected = QtCore.Signal()         # 選んでいる図形が変わった
+    time_moved = QtCore.Signal()  # 横の表示範囲か、動かせる範囲が変わった
 
     def __init__(self, parent: Optional[QtWidgets.QWidget] = None) -> None:
         super().__init__(parent)
@@ -406,6 +407,7 @@ class ChartView(QtWidgets.QWidget):
         self._build_panes()
         if not self.data:
             self.info.setText("<br>")
+            self.time_moved.emit()
             return
         self.panes[0].plot.addItem(CandleItem(self.data))
         for indicator, values in zip(self.indicators, self.values):
@@ -649,12 +651,17 @@ class ChartView(QtWidgets.QWidget):
         ahead = [len(y) - len(self.data) for values in self.values for y in values]
         return max([ADVICE_SPACE if self.advice_ranges else RIGHT_SPACE, *ahead])
 
+    def time_limits(self) -> tuple:
+        """横に動かせる範囲 (左端, 右端)。"""
+        return -0.5 - MIN_BARS, len(self.data) - 0.5 + self._right_space()
+
     def _set_limits(self) -> float:
         """横に動かせる範囲を決める。右端の位置を返す。"""
-        right = len(self.data) - 0.5 + self._right_space()
+        left, right = self.time_limits()
         for pane in self.panes:
-            pane.plot.setLimits(xMin=-0.5 - MIN_BARS, xMax=right,
-                                minXRange=1, maxXRange=right + 0.5 + MIN_BARS)
+            pane.plot.setLimits(xMin=left, xMax=right,
+                                minXRange=1, maxXRange=right - left)
+        self.time_moved.emit()
         return right
 
     # --- 表示する範囲 ---
@@ -1129,6 +1136,7 @@ class ChartView(QtWidgets.QWidget):
                     pane.plot.setXRange(x0, x1, padding=0)
         finally:
             self._syncing = False
+        self.time_moved.emit()
 
     def _fit_y(self) -> None:
         if not self.data:
