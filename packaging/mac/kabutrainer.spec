@@ -34,7 +34,7 @@ BUNDLE(files, name="CAST.app", icon=str(root / "kabutrainer" / "assets" / "AppIc
            "CFBundleDevelopmentRegion": "ja",
            "CFBundleLocalizations": ["ja"],
            "LSBackgroundOnly": False,
-           "LSMinimumSystemVersion": "14.0",
+           "LSMinimumSystemVersion": "15.0",
            "NSHighResolutionCapable": True,
            "NSDocumentsFolderUsageDescription": "練習を「書類」の中の「株取引の練習」に保存し、続きを開くために使います。",
        })

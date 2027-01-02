@@ -3,7 +3,7 @@
     <title>CAST</title>
     <options customize="never" require-scripts="false" hostArchitectures="arm64"/>
     <domains enable_localSystem="true" enable_currentUserHome="false" enable_anywhere="false"/>
-    <volume-check><allowed-os-versions><os-version min="14.0"/></allowed-os-versions></volume-check>
+    <volume-check><allowed-os-versions><os-version min="15.0"/></allowed-os-versions></volume-check>
     <choices-outline><line choice="app"/></choices-outline>
     <choice id="app" title="CAST"><pkg-ref id="io.github.senshi-ogawa.kabutrainer"/></choice>
     <pkg-ref id="io.github.senshi-ogawa.kabutrainer">CAST-app.pkg

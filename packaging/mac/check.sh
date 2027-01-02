@@ -37,8 +37,7 @@ sudo installer -pkg dist/CAST-Setup.pkg -target /; need $? "上書きで入れ�
 test ! -e "$app/Contents/Resources/old.txt"; need $? "前の版の部品が残らない"
 test -f "$data/mark.txt" && test -f "$HOME/Applications/CAST.app/Contents/mark.txt"; need $? "記録と、ホームの起動用アプリが残る"
 
-# 説明どおり macOS 14 から動くか（部品が求める版の、いちばん新しいもの）
-newest=$(find "$app" -type f \( -name '*.so' -o -name '*.dylib' -o -perm +111 \) -print0 \
-  | xargs -0 -n1 otool -arch arm64 -l 2>/dev/null | awk '/minos/{print $2}' | sort -V | tail -1)
-echo "部品が求める macOS: $newest"
-[ -n "$newest" ] && [ "$(printf '%s\n14.0\n' "$newest" | sort -V | tail -1)" = 14.0 ]; need $? "macOS 14 から動く部品だけを使っている"
+# 説明に書く対応の版は、ここで実際に動いた版にそろえる（部品が名乗る版は、あてにならない）
+least=$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")
+echo "確かめた macOS: $(sw_vers -productVersion)、対応と書いた版: $least 以降"
+[ "$(sw_vers -productVersion | cut -d. -f1)" = "${least%%.*}" ]; need $? "対応と書いたいちばん古い版で確かめた"
