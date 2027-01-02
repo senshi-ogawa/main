@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.35" y2="1">
+      <stop offset="0" stop-color="#16263d"/>
+      <stop offset="1" stop-color="#060b14"/>
+    </linearGradient>
+    <linearGradient id="up" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5ff5dc"/>
+      <stop offset="1" stop-color="#15b89b"/>
+    </linearGradient>
+    <linearGradient id="down" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ff7088"/>
+      <stop offset="1" stop-color="#d9304f"/>
+    </linearGradient>
+    <linearGradient id="now" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="0.2" stop-color="#e8fffb"/>
+      <stop offset="0.85" stop-color="#e8fffb"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="shade" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#000" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#000" stop-opacity="0.25"/>
+    </linearGradient>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="14" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <clipPath id="tile"><rect x="100" y="100" width="824" height="824" rx="186"/></clipPath>
+  </defs>
+
+  <g clip-path="url(#tile)">
+    <rect x="100" y="100" width="824" height="824" fill="url(#bg)"/>
+    <!-- faint grid -->
+    <g stroke="#7fb4ff" stroke-opacity="0.07" stroke-width="3">
+      <line x1="100" y1="306" x2="924" y2="306"/>
+      <line x1="100" y1="512" x2="924" y2="512"/>
+      <line x1="100" y1="718" x2="924" y2="718"/>
+    </g>
+
+    <!-- candles up to "today" -->
+    <g filter="url(#glow)" stroke-linecap="round">
+      <line x1="230" y1="560" x2="230" y2="800" stroke="#2ee6c5" stroke-width="14"/>
+      <rect x="196" y="600" width="68" height="160" rx="10" fill="url(#up)"/>
+
+      <line x1="345" y1="470" x2="345" y2="730" stroke="#2ee6c5" stroke-width="14"/>
+      <rect x="311" y="500" width="68" height="190" rx="10" fill="url(#up)"/>
+
+      <line x1="460" y1="500" x2="460" y2="690" stroke="#ff4d6d" stroke-width="14"/>
+      <rect x="426" y="530" width="68" height="120" rx="10" fill="url(#down)"/>
+
+      <line x1="575" y1="330" x2="575" y2="640" stroke="#2ee6c5" stroke-width="14"/>
+      <rect x="541" y="370" width="68" height="230" rx="10" fill="url(#up)"/>
+    </g>
+
+    <!-- the unseen future -->
+    <rect x="672" y="100" width="252" height="824" fill="url(#shade)"/>
+    <g fill="none" stroke="#9fc7ff" stroke-opacity="0.35" stroke-width="9" stroke-dasharray="4 22" stroke-linecap="round">
+      <path d="M672 385 C 740 360, 800 290, 880 240"/>
+      <path d="M672 385 C 750 400, 810 430, 880 440"/>
+      <path d="M672 385 C 740 440, 800 560, 880 630"/>
+    </g>
+
+    <!-- "today" line with step marker -->
+    <rect x="664" y="150" width="16" height="724" rx="8" fill="url(#now)" filter="url(#glow)"/>
+    <path d="M700 200 L 760 236 L 700 272 Z" fill="#e8fffb" filter="url(#glow)"/>
+  </g>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="185" fill="none" stroke="#ffffff" stroke-opacity="0.10" stroke-width="3"/>
+</svg>

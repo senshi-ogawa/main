@@ -5,7 +5,8 @@ from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 here = Path(SPECPATH)
 root = here.parents[1]
-datas = [(str(root / "kabutrainer" / "pattern_stats.json"), "kabutrainer")]
+datas = [(str(root / "kabutrainer" / "pattern_stats.json"), "kabutrainer"),
+         (str(root / "kabutrainer" / "assets" / "app_icon.png"), "kabutrainer/assets")]
 binaries, hidden = [], collect_submodules("kabutrainer") + ["selfcheck", "xlrd", "openpyxl"]
 for name in ("yfinance", "curl_cffi", "certifi", "tzdata"):
     d, b, h = collect_all(name)
