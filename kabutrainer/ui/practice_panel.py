@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from PySide6 import QtCore, QtWidgets
 
+from .. import technique as tq
+
 
 def _button(text: str) -> QtWidgets.QPushButton:
     b = QtWidgets.QPushButton(text)
@@ -83,11 +85,29 @@ class PracticePanel(QtWidgets.QWidget):
         row = QtWidgets.QHBoxLayout()
         row.addWidget(self.techniques, 1)
         row.addWidget(self.advice2)
+        # 節目の重要度ごとに、出すか隠すか
+        levels = QtWidgets.QHBoxLayout()
+        levels.setSpacing(4)
+        title = QtWidgets.QLabel("出す節目：")
+        title.setStyleSheet("color:#333;")
+        levels.addWidget(title)
+        self.levels: dict = {}
+        for level, name in tq.LEVELS.items():
+            box = QtWidgets.QCheckBox(f"{tq.LEVEL_MARKS[level]}{name}")
+            box.setChecked(True)
+            box.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+            box.setStyleSheet(f"color:{tq.LEVEL_COLORS[level]};")
+            box.setToolTip({1: "長い期間の節目や、いくつもの手法が重なる節目", 2: "よく使われる節目",
+                            3: "短い期間や、それだけでは弱い節目"}[level])
+            levels.addWidget(box)
+            self.levels[level] = box
+        levels.addStretch(1)
         page = QtWidgets.QWidget()
         inside = QtWidgets.QVBoxLayout(page)
         inside.setContentsMargins(0, 2, 0, 0)
         inside.setSpacing(2)
         inside.addLayout(row)
+        inside.addLayout(levels)
         inside.addWidget(around, 1)
         self.tabs.addTab(page, "節目と予想")
         self.tabs.addTab(self.history, "売買の履歴")

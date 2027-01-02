@@ -110,7 +110,31 @@ class TestTechnique(unittest.TestCase):
 
     def test_near_lines_are_gathered(self):
         lines = [tq.Line(110, "a", "A"), tq.Line(109.5, "b", "B"), tq.Line(100, "c", "A")]
-        self.assertEqual(tq.gathered(lines, 1), [(109.75, "a、b", 2), (100, "c", 1)])
+        self.assertEqual(tq.gathered(lines, 1), [(109.75, "a、b", 2, 2), (100, "c", 1, 2)])
+
+    def test_levels(self):
+        lines = [tq.Line(120, "長い", "A", 1), tq.Line(110, "a", "A", 3), tq.Line(109.5, "b", "B", 3),
+                 tq.Line(100, "短い", "A", 3), tq.Line(90, "普通", "C", 2), tq.Line(89.8, "普通2", "D", 2),
+                 tq.Line(80, "x", "A", 2), tq.Line(80, "y", "B", 3), tq.Line(80, "z", "C", 3)]
+        self.assertEqual([(p, lv) for p, _n, _c, lv in tq.gathered(lines, 1)],
+                         [(120, 1), (109.75, 2), (100, 3), (89.9, 2), (80, 1)])  # 2つで参考→普通、3つで1つ上
+        self.assertEqual([p for p, *_ in tq.gathered(lines, 1, [1])], [120, 80])
+        self.assertEqual(tq.gathered(lines, 1, []), [])
+        t = tq.Technique.from_dict({"name": "x", "summary": "s", "lines": [
+            {"label": "a", "price": "close", "level": 1}, {"label": "b", "price": "open"}]})
+        self.assertEqual([x["level"] for x in t.lines], [1, 2])
+        for wrong in (0, 4, "1", 1.5):
+            with self.assertRaises(tq.FormulaError):
+                tq.Technique.from_dict({"name": "x", "summary": "s", "lines": [{"label": "a", "price": "close", "level": wrong}]})
+        self.assertTrue(all(x["level"] in tq.LEVELS for t in tq.BUILT_IN for x in t.lines))
+        self.assertIn('"level"', tq.request(""))
+        d = data([100 + i % 7 for i in range(300)])
+        r = tq.run(tq.BUILT_IN, d, 1, track=False)
+        every = tq.to_html(r, d, 1)
+        some = tq.to_html(r, d, 1, [1])
+        self.assertIn("◎重要", every)
+        self.assertNotIn("・参考", some)
+        self.assertIn("隠している重要度の節目", some)
 
     def test_reading_answers(self):
         one = json.dumps(SIMPLE, ensure_ascii=False)
@@ -156,6 +180,28 @@ class TestTechnique(unittest.TestCase):
 
 
 class TestTechniqueScreen(TestPracticeScreen):
+    def test_hide_levels(self):
+        self.start()
+        p, chart = self.win.practice, self.win.chart
+        p.library.choose("extremes", True)
+        p.show_forecast()
+        every = {x[3] for x in chart.advice_lines}
+        self.assertIn(3, every)
+        p.panel.levels[3].setChecked(False)                  # 参考の節目を隠す
+        self.assertNotIn(3, {x[3] for x in chart.advice_lines})
+        self.assertIn("隠している重要度の節目", p.panel.forecast.text())
+        self.win.close()
+        self.open()                                           # 次に開いても隠したまま
+        p = self.win.practice
+        self.assertFalse(p.panel.levels[3].isChecked())
+        self.assertEqual(p.levels, {1, 2})
+        for box in p.panel.levels.values():
+            box.setChecked(False)
+        self.assertEqual(self.win.chart.advice_lines, [])
+        self.win.close()
+        self.open()
+        self.assertEqual(self.win.practice.levels, set())
+
     def test_choose_show_and_hide(self):
         self.start()
         p, chart = self.win.practice, self.win.chart

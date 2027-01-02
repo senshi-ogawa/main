@@ -69,6 +69,12 @@ class PracticeController(QtCore.QObject):
         p.advice.clicked.connect(self.toggle_advice)
         p.advice2.clicked.connect(self.toggle_advice)
         p.techniques.clicked.connect(self.edit_techniques)
+        saved = str(window.settings.value("advice_levels", "1,2,3"))
+        self.levels = {int(x) for x in saved.split(",") if x.strip() in ("1", "2", "3")} \
+            if saved != "none" else set()
+        for level, box in p.levels.items():
+            box.setChecked(level in self.levels)
+            box.toggled.connect(lambda on, n=level: self.set_level_shown(n, on))
         p.buy.clicked.connect(lambda: self.add_order(1))
         p.sell.clicked.connect(lambda: self.window.open_action("sell"))
         p.nothing.clicked.connect(self.clear_order)
@@ -408,10 +414,20 @@ class PracticeController(QtCore.QObject):
             label.setText("表示する手法が選ばれていません。「手法を選ぶ・読み込む」から選べます。")
         else:
             result = tq.run(self.library.active(), data, decimals)
-            label.setText(hr.words(tq.to_html(result, data, decimals), data.hourly))
-            return (tq.gathered(result.lines, tq.near_width(data)),
+            levels = sorted(self.levels)
+            label.setText(hr.words(tq.to_html(result, data, decimals, levels), data.hourly))
+            return (tq.gathered(result.lines, tq.near_width(data), levels),
                     [(r.low, r.high, r.days) for r in result.ranges])
         return [], []
+
+    def set_level_shown(self, level: int, on: bool) -> None:
+        """節目の重要度ごとに、出すか隠すか。覚えておき、次に開いたときも同じにする。"""
+        (self.levels.add if on else self.levels.discard)(level)
+        self.window.settings.setValue("advice_levels", ",".join(map(str, sorted(self.levels))) or "none")
+        box = self.panel.levels[level]
+        if box.isChecked() != on:
+            box.setChecked(on)
+        self.show_forecast()
 
     def show_forecast(self) -> None:
         chart = self.window.chart
