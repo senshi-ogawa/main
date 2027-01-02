@@ -461,6 +461,21 @@ class TestDrawingScreen(TestWindow):
         self.assertIn("過去の成績", text)
         self.assertIn("上場廃止の銘柄は含まず", text)
 
+    def test_analysis_stays_in_front_of_the_main_window(self):
+        from unittest import mock
+        from PySide6.QtCore import Qt
+        self.pick("2914")
+        for platform, kind in (("darwin", Qt.WindowType.Tool), ("win32", Qt.WindowType.Dialog)):
+            with mock.patch("kabutrainer.ui.analysis_dialog.sys.platform", platform):
+                self.win.chart.select_range(200, 280)
+                self.win.analyze_selection()
+            dialog = self.win.analysis
+            self.assertEqual(dialog.windowType(), kind)
+            self.assertIs(dialog.parentWidget(), self.win)   # 親があるので、Windows でも親より手前に出る
+            self.assertFalse(dialog.isModal())               # 開いたままチャートを操作できる
+            self.assertTrue(dialog.isVisible())
+            self.win.close_analysis()
+
 
 # 画面の土台だけを借りる。チャートのテストを二重に走らせない
 for _name in [n for n in dir(TestWindow) if n.startswith("test_")]:

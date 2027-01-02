@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from typing import Optional
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -22,6 +23,16 @@ HOURLY_NOTE = "1時間足の範囲です。日足の手法を、1時間足の本
 PAST_NOTE = "最新の足を含まない範囲なので、過去の形の確認です。最後の足まで選ぶと、今後の見通しになります。"
 
 
+def keep_in_front(window: QtWidgets.QWidget) -> None:
+    """開いたままチャートを操作できる別の窓を、アプリの画面より常に手前に出す。表示する前に呼ぶ。
+
+    Windows では、親のある窓はもともと親より手前に出る。Mac では、チャートを押すと後ろに隠れるので、
+    道具の窓 (Tool) にする。ほかのアプリの上にはかぶさらず、ほかのアプリを使っている間は隠れる。
+    """
+    if sys.platform == "darwin":
+        window.setWindowFlag(QtCore.Qt.WindowType.Tool, True)
+
+
 class AnalysisDialog(QtWidgets.QDialog):
     """forecast が文章なら、今後の見通しを主に出し、その根拠になった手法を下に並べる。None なら過去の範囲の分析。"""
     more = QtCore.Signal()
@@ -29,6 +40,7 @@ class AnalysisDialog(QtWidgets.QDialog):
     def __init__(self, result: Result, title: str, chart, parent=None,
                  stats: Optional[PatternStats] = None, forecast: Optional[str] = None) -> None:
         super().__init__(parent)
+        keep_in_front(self)
         self.stats, self.forecast = stats, forecast
         self.result_data, self.title, self.chart = result, title, chart
         self.dates, self.hourly = chart.data.dates, chart.data.hourly
