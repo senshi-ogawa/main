@@ -58,8 +58,10 @@ class FlowLayout(QtWidgets.QLayout):
             size = item.sizeHint()
             w = min(size.width(), max(1, area.width()))
             if rows[-1] and width + self.gap + w > area.width():
-                rows.append([])
-                width = 0
+                last = rows[-1][-1]
+                heading = len(rows[-1]) > 1 and last[1].widget() and last[1].widget().property("heading")
+                rows.append([rows[-1].pop()] if heading else [])  # 見出しだけを行の終わりに残さない
+                width = last[2] if heading else 0
             width += w + (self.gap if rows[-1] else 0)
             rows[-1].append((n, item, w, size.height()))
         y = area.y()

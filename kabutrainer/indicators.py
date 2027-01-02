@@ -242,6 +242,13 @@ class Indicator:
         return base
 
 
+# 画面での並べ方: (まとまりの名前, 説明, 指標)
+GROUPS = (
+    ("トレンド系", "流れの向きや強さを見る指標です。ローソク足に重なります。", ("sma", "ema", "wma", "bb", "sar", "ichimoku")),
+    ("オシレーター系", "買われすぎ、売られすぎや、勢いの変化を見る指標です。チャートの下に出ます。", ("rsi", "macd", "stoch")),
+    ("出来高系", "売買された株数を見る指標です。チャートの下に出ます。", ("volume",)),
+)
+
 AVERAGES = ("sma", "ema", "wma")  # 移動平均線は合わせて MAX_AVERAGES 本まで
 MAX_AVERAGES = 10
 AVERAGE_COLORS = ("#e08a00", "#2c9a57", "#8a4fc0", "#d6303a", "#1f6fc4",

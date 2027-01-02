@@ -200,6 +200,23 @@ class TestWindow(unittest.TestCase):
         self.win.set_indicators(ind.defaults())
         self.assertFalse(buttons["macd"].isChecked())
 
+    def test_every_indicator_is_in_one_group(self):
+        keys = [k for _, _, group in ind.GROUPS for k in group]
+        self.assertEqual(sorted(keys), sorted(ind.SPECS))
+        self.assertEqual(sorted([*self.win.indicator_buttons, *ind.AVERAGES]), sorted(keys))
+
+    def test_heading_wraps_with_its_buttons(self):
+        page = self.win.indicator_buttons["rsi"].parentWidget()
+        labels = page.findChildren(QtWidgets.QLabel)
+        self.assertEqual([l.text() for l in labels], ["トレンド系", "オシレーター系", "出来高系", "設定"])
+        items = [page.flow.itemAt(i).widget() for i in range(page.flow.count())]
+        for width in range(300, 1400, 50):
+            page.flow.setGeometry(QtCore.QRect(0, 0, width, 400))
+            for label in labels:
+                button = items[items.index(label) + 1]
+                self.assertAlmostEqual(label.geometry().center().y(), button.geometry().center().y(), delta=3)
+                self.assertLessEqual(button.geometry().right(), width)
+
     def test_numbers_carry_the_names_of_their_lines(self):
         for key in ("ichimoku", "macd", "rsi"):
             self.win.add_indicator(key)

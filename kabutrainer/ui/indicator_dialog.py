@@ -25,9 +25,10 @@ class IndicatorDialog(QtWidgets.QDialog):
         self.add.setMenu(menu)
         self.more = QtWidgets.QPushButton("ほかの指標を追加")
         menu = QtWidgets.QMenu(self.more)
-        for spec in ind.SPECS.values():
-            if spec.key not in ind.AVERAGES:
-                menu.addAction(spec.label, lambda k=spec.key: self.add_other(k))
+        for name, _, keys in ind.GROUPS:
+            for key in keys:
+                if key not in ind.AVERAGES:
+                    menu.addAction(f"{name}：{ind.SPECS[key].label}", lambda k=key: self.add_other(k))
         self.more.setMenu(menu)
         self.remove = QtWidgets.QPushButton()
         self.remove.clicked.connect(self.remove_current)
