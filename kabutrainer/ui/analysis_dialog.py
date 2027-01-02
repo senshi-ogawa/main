@@ -10,7 +10,9 @@ from ..analysis import (DEFINITION_COLOR, DOWN, MATCH, NOTE, UP, Result, as_text
                         summary)
 from ..hourly import full, words
 from ..pattern_stats import PatternStats
+from ..technique import MINE
 from . import fonts
+from .technique_dialog import OWN_COLOR, OWN_TITLE
 
 ROLE = QtCore.Qt.ItemDataRole.UserRole
 ARROWS = {UP: ("↑ 上向き", "#d6303a"), DOWN: ("↓ 下向き", "#1f6fc4")}
@@ -55,11 +57,14 @@ class AnalysisDialog(QtWidgets.QDialog):
         firsts = []
         for n, f in enumerate(result.findings):
             if f.category not in groups:
-                group = groups[f.category] = QtWidgets.QTreeWidgetItem([f.category])
+                mine = f.category == MINE
+                group = groups[f.category] = QtWidgets.QTreeWidgetItem([OWN_TITLE if mine else f.category])
                 group.setFlags(QtCore.Qt.ItemFlag.ItemIsEnabled)
                 font = group.font(0)
                 font.setBold(True)
                 group.setFont(0, font)
+                if mine:
+                    group.setForeground(0, QtGui.QBrush(QtGui.QColor(OWN_COLOR)))
                 self.tree.addTopLevelItem(group)
             arrow, color = ARROWS.get(f.direction, ("― 中立", "#555555"))
             item = QtWidgets.QTreeWidgetItem([f.name, f"{f.score}%", arrow, self._record(f)])
