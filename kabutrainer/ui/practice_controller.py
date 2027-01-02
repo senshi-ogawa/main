@@ -13,6 +13,7 @@ from typing import List, Optional
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from .. import outlook as ol
 from .. import indicators as ind
 from .. import jump as jp
 from .. import method as md
@@ -70,6 +71,13 @@ class PracticeController(QtCore.QObject):
         p.advice.clicked.connect(self.toggle_advice)
         p.advice2.clicked.connect(self.toggle_advice)
         p.techniques.clicked.connect(self.edit_techniques)
+        p.advice3.clicked.connect(self.toggle_advice)
+        self.outlook_data: tuple = (None, 1)  # 今後の見通しに使う株価（練習日まで）と、小数の桁
+        saved_days = p.outlook_days.findData(int(window.settings.value("outlook_days", 20))
+                                             if str(window.settings.value("outlook_days", 20)).isdigit() else 20)
+        p.outlook_days.setCurrentIndex(saved_days if saved_days >= 0 else p.outlook_days.findData(20))
+        p.outlook_days.activated.connect(self._outlook_days_chosen)
+        p.tabs.currentChanged.connect(lambda _: self.show_outlook())
         saved = str(window.settings.value("advice_levels", "1,2,3"))
         self.levels = {int(x) for x in saved.split(",") if x.strip() in ("1", "2", "3")} \
             if saved != "none" else set()
@@ -406,6 +414,8 @@ class PracticeController(QtCore.QObject):
 
     def forecast(self, data: Optional[ChartData], decimals: int) -> tuple:
         """選んだ手法の結果を練習パネルに出し、チャートに描く線とレンジを返す。data は練習日までの株価。"""
+        self.outlook_data = (data, decimals)
+        self.show_outlook()
         label = self.panel.forecast
         if data is None or not len(data):
             label.setText("チャートに銘柄を出すと、節目の価格と予想レンジがここに出ます。")
@@ -433,6 +443,31 @@ class PracticeController(QtCore.QObject):
     def show_forecast(self) -> None:
         chart = self.window.chart
         chart.set_advice(*self.forecast(chart.data, chart.decimals))
+
+    # --- 今後の見通し ---
+
+    def _outlook_days_chosen(self, _index: int) -> None:
+        self.window.settings.setValue("outlook_days", self.panel.outlook_days.currentData())
+        self.show_outlook()
+
+    def show_outlook(self) -> None:
+        """今後の見通し。計算が少し重いので、タブを開いているときだけ計算する。"""
+        panel = self.panel
+        if panel.tabs.currentWidget() is not panel.outlook_page:
+            return
+        data, decimals = self.outlook_data
+        days = panel.outlook_days.currentData()
+        if data is None or not len(data):
+            text = "チャートに銘柄を出すと、今後の見通しがここに出ます。"
+        elif not self.show_advice:
+            text = "助言を隠しています。「助言を出す」か A キーで戻ります。"
+        else:
+            # 手法の成績は株で集計したものなので、為替には出さない
+            symbol = self.window.current
+            stats = self.window.stats if symbol is not None and symbol.kind == "stock" else None
+            text = hr.words(ol.to_html(ol.read(data, days), ol.evidence(data, stats, days), data, decimals, days),
+                            data.hourly)
+        panel.outlook.setText(text)
 
     def edit_techniques(self) -> None:
         chart = self.window.chart
