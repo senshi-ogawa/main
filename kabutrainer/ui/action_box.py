@@ -2,6 +2,7 @@
 
 「買う」「売る」を押すと、箱の下の方に続きの選択肢や株数の欄が出る。
 選んだ内容は注文になり、「1日進める」で次の日の始値で約定する。
+「予約注文」では指値・逆指値を置き、「条件で進める」では、決めたことが起きるまで進める。
 """
 from __future__ import annotations
 
@@ -11,12 +12,20 @@ from PySide6 import QtCore, QtWidgets
 
 from ..hourly import full, short
 from ..position import price_text
+from ..practice import LIMIT, STOP
 from .floating_box import FloatingBox
 
 # (名前, 表示, 色)。並びは左上から右へ
 BUTTONS = (("back", "◀ 1日戻る", "#6b7280"), ("next", "1日進める ▶", "#2c8a4b"),
            ("buy", "買う", "#d6303a"), ("sell", "売る", "#1f6fc4"))
 HOVER = "#dbeafe"
+# 予約注文の種類: (表示, 買い +1 / 売り -1, 指値か逆指値, 説明)
+RESERVE_CHOICES = (
+    ("指値で買う（下がったら買う）", 1, LIMIT, "この値段まで下がったら買う"),
+    ("逆指値で買う（上がったら買う）", 1, STOP, "この値段まで上がったら買う"),
+    ("指値で売る（上がったら売る）", -1, LIMIT, "この値段まで上がったら売る（利益確定など）"),
+    ("逆指値で売る（下がったら売る）", -1, STOP, "この値段まで下がったら売る（損切りなど）"),
+)
 GAIN, LOSS, EVEN = "#d6303a", "#1f6fc4", "#555555"  # 前日比と同じく、プラスは赤、マイナスは青
 
 
@@ -56,11 +65,12 @@ class Holdings(QtWidgets.QScrollArea):
         self.label.setStyleSheet("background:white; color:black;")
         self.setWidget(self.label)
         self.lots: list = []
+        self.reserves: list = []
         self.unit = "株"
 
-    def show_lots(self, lots: list, unit: str) -> None:
-        """lots は (買い +1 / 売り建て -1, 建てた日, 数量, 価格の文字, 今の損益)。"""
-        self.lots, self.unit = lots, unit
+    def show_lots(self, lots: list, unit: str, reserves: Optional[list] = None) -> None:
+        """lots は (買い +1 / 売り建て -1, 建てた日, 数量, 価格の文字, 今の損益)。reserves は予約注文の説明の文字。"""
+        self.lots, self.unit, self.reserves = lots, unit, list(reserves or [])
 
     def _html(self, size: int, single: bool, more: bool = False) -> str:
         small = max(12, size - 7)
@@ -82,7 +92,13 @@ class Holdings(QtWidgets.QScrollArea):
             rows += "" if single else (
                 f"<tr><td colspan='2' style='font-size:{small}px; color:#333;'>"
                 f"{when} に {price} で{'買い' if sign > 0 else '売り建て'}</td></tr>")
-        return head + (f"<table width='100%' cellspacing='0' cellpadding='0'>{rows}</table>" if rows else "")
+        waiting = ""
+        if self.reserves:
+            waiting = (f"<div style='margin-top:6px; font-size:14px; font-weight:bold; color:#333;'>"
+                       f"予約中の注文：{len(self.reserves)}件</div>"
+                       + "".join(f"<div style='font-size:{small + 1}px; color:#333;'>{text}</div>"
+                                 for text in self.reserves))
+        return head + (f"<table width='100%' cellspacing='0' cellpadding='0'>{rows}</table>" if rows else "") + waiting
 
     def fit(self, width: int, room: int) -> None:
         """幅 width、高さ room までに収める。"""
@@ -158,6 +174,14 @@ class ActionBox(FloatingBox):
                 "QPushButton:pressed { padding-top:3px; }")
             grid.addWidget(button, n // 2, n % 2)
             self.buttons[name] = button
+        more = QtWidgets.QHBoxLayout()
+        more.setSpacing(8)
+        self.reserve = _button("予約注文", lambda: self.open("reserve" if self.page != "reserve" else ""))
+        self.reserve.setToolTip("指値・逆指値の注文を置きます。値段に届いた足の中で約定します")
+        self.run = _button("条件で進める ▶▶")
+        self.run.setToolTip("予約注文の約定や、線に触れるまで、「何もしない」で進めます")
+        more.addWidget(self.reserve, 1)
+        more.addWidget(self.run, 1)
         self.area = QtWidgets.QVBoxLayout()  # 「買う」「売る」の続き
         self.order = QtWidgets.QLabel()
         self.order.setWordWrap(True)
@@ -172,6 +196,7 @@ class ActionBox(FloatingBox):
         layout.addWidget(self.gain)
         layout.addWidget(self.title)
         layout.addLayout(grid)
+        layout.addLayout(more)
         layout.addLayout(self.area)
         layout.addWidget(self.order)
         ends = QtWidgets.QHBoxLayout()  # 横に並べて、建玉を出す場所を空ける
@@ -213,7 +238,8 @@ class ActionBox(FloatingBox):
             for sign in (1, -1):
                 lots += [(sign, date, qty, price_text(practice.session, cost), practice.lot_gain(sign, qty, cost, rate, now))
                          for date, qty, cost, rate in practice.holdings(sign)]
-        self.held.show_lots(lots, "通貨" if practice.session is not None and practice.session.fx else "株")
+        reserves = [practice.reserve_label(r) for r in practice.waiting()]
+        self.held.show_lots(lots, "通貨" if practice.session is not None and practice.session.fx else "株", reserves)
         self.fit()
 
     # --- 「買う」「売る」の続き ---
@@ -232,6 +258,8 @@ class ActionBox(FloatingBox):
             self._choice("new", "新規に売る", lambda: self._ask(-1, "open", "新規に売る"))
             self._choice("held", "保有中の株を売る", lambda: self._lots(1)).setEnabled(
                 bool(self.practice.holdings(1)))
+        elif page == "reserve":
+            self._reserve_form()
         self.fit()
 
     def _clear(self) -> None:
@@ -336,6 +364,108 @@ class ActionBox(FloatingBox):
         self.area.addWidget(scroll)
         self._choice("all", f"全部{verb}", lambda: self._all(sign), 36)
         self.fit()
+
+    # --- 予約注文 ---
+
+    def _row(self, *pairs) -> None:
+        """(名前, 欄) を横に並べた1行。"""
+        row = QtWidgets.QWidget()
+        layout = QtWidgets.QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        for label, widget in zip(pairs[::2], pairs[1::2]):
+            text = QtWidgets.QLabel(label)
+            text.setStyleSheet("color:black; font-size:14px;")
+            layout.addWidget(text)
+            layout.addWidget(widget, 1)
+        self.area.addWidget(row)
+
+    def _reserve_form(self) -> None:
+        """予約注文の入力欄と、予約中の注文の一覧。"""
+        practice = self.practice
+        session = practice.session
+        self.kind = QtWidgets.QComboBox()
+        for n, (label, side, kind, hint) in enumerate(RESERVE_CHOICES):
+            self.kind.addItem(label, (side, kind))
+            self.kind.setItemData(n, hint, QtCore.Qt.ItemDataRole.ToolTipRole)
+        self.mode = QtWidgets.QComboBox()
+        self.price = QtWidgets.QDoubleSpinBox()
+        self.price.setDecimals(3 if session.fx else 1)
+        self.price.setRange(0.001, 1_000_000_000)
+        self.price.setGroupSeparatorShown(True)
+        self.price.setSingleStep(0.01 if session.fx else 1)
+        self.price.setValue(practice.latest_price()[0])
+        self.price.setMinimumHeight(30)
+        self.amount = QtWidgets.QSpinBox()
+        self.amount.setRange(session.unit, 100_000_000)
+        self.amount.setSingleStep(session.unit)
+        self.amount.setGroupSeparatorShown(True)
+        self.amount.setSuffix(" 通貨" if session.fx else " 株")
+        self.amount.setMinimumHeight(30)
+        self._row("種類", self.kind)
+        self._row("建玉", self.mode)
+        self._row("値段", self.price, "数量", self.amount)
+        self.kind.currentIndexChanged.connect(lambda _: self._kind_changed())
+        self.mode.currentIndexChanged.connect(lambda _: self._mode_changed())
+        self._kind_changed()
+        self._choice("place", "予約する", self._place)
+        waiting = practice.waiting()
+        if waiting:
+            title = QtWidgets.QLabel(f"予約中の注文（{len(waiting)}件）")
+            title.setStyleSheet("color:#333; font-size:13px; font-weight:bold;")
+            self.area.addWidget(title)
+        for r in waiting:
+            row = QtWidgets.QWidget()
+            layout = QtWidgets.QHBoxLayout(row)
+            layout.setContentsMargins(0, 0, 0, 0)
+            text = QtWidgets.QLabel(practice.reserve_label(r))
+            text.setToolTip(f"{full(r.placed)} に予約")
+            text.setStyleSheet("color:black; font-size:13px;")
+            layout.addWidget(text, 1)
+            cancel = _button("取消", lambda i=r.id: self._cancel(i), 28)
+            layout.addWidget(cancel)
+            self.area.addWidget(row)
+            self.choices[f"cancel-{r.id}"] = cancel
+
+    def _kind_changed(self) -> None:
+        side, _kind = self.kind.currentData()
+        practice = self.practice
+        unit = "通貨" if practice.session.fx else "株"
+        self.mode.blockSignals(True)
+        self.mode.clear()
+        held = sum(lot[1] for lot in practice.holdings(-side))  # 決済できる反対側の建玉
+        if side > 0:
+            self.mode.addItem("新規に買う", "open")
+            if held:
+                self.mode.addItem(f"売り建てを買い戻す（{held:,}{unit}）", "close")
+        else:
+            if held:
+                self.mode.addItem(f"保有を売る（{held:,}{unit}）", "close")
+            self.mode.addItem("新規に売る（空売り）" if not practice.session.fx else "新規に売る", "open")
+        self.mode.blockSignals(False)
+        self._mode_changed()
+
+    def _mode_changed(self) -> None:
+        side, _kind = self.kind.currentData()
+        if self.mode.currentData() == "close":
+            self.amount.setValue(sum(lot[1] for lot in self.practice.holdings(-side)))
+        elif not self.amount.value():
+            self.amount.setValue(self.practice.session.unit)
+
+    def _place(self) -> None:
+        self.amount.interpretText()
+        self.price.interpretText()
+        side, kind = self.kind.currentData()
+        try:
+            self.practice.place_reserve(side, kind, self.price.value(), self.amount.value(),
+                                        self.mode.currentData())
+        except ValueError as e:
+            self.practice.warn(str(e))
+            return
+        self.open("reserve")  # 一覧を新しくする
+
+    def _cancel(self, reserve_id: str) -> None:
+        self.practice.cancel_reserve(reserve_id)
+        self.open("reserve")
 
     def _pick(self, sign: int, date: str, row: LotRow) -> None:
         row.quantity.interpretText()

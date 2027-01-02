@@ -39,6 +39,7 @@ RIGHT_SPACE = 3          # 最新の足の右に空ける本数
 SELECTION_COLOR = "#f2c14e"
 SELECTION_ALPHA = 55
 LEVEL_COLOR = "#b06a00"    # 損益がゼロになる株価
+RESERVE_COLORS = {1: "#d6303a", -1: "#1f6fc4"}  # 予約注文の線。買いは赤、売りは青
 STALL_COLOR = "#00808a"    # 停滞 (もみ合い) の上限と下限
 ADVICE_COLOR = "#3a6ea5"   # 予想の手法の節目とレンジ
 ADVICE_SPACE = 12          # 予想レンジを描くために、右に空ける本数
@@ -304,6 +305,8 @@ class ChartView(QtWidgets.QWidget):
         self.selection_label: Optional[QtWidgets.QLabel] = None
         self.level: Optional[float] = None  # 練習で全体の損益がゼロになる株価
         self.level_line: Optional[pg.InfiniteLine] = None
+        self.reserves: list = []            # 予約注文 (値段, 札の文字, 買い +1 / 売り -1)
+        self.reserve_lines: list = []
         self.level_pos = LEVEL_POS          # その札の左右の位置 (0〜1)
         self.advice_lines: list = []        # 予想の手法の節目 (価格, 名前, 重なった数)
         self.advice_ranges: list = []       # 予想レンジ (下, 上, 何日後)
@@ -373,6 +376,7 @@ class ChartView(QtWidgets.QWidget):
             box.menu_asked.connect(self._menu_asked)
         self.selection = None
         self.level_line = None
+        self.reserve_lines = []
         self.hints = []
         self._drag = self.draft = self._hover = None
         self.stall_items, self.advice_items, self.advice_labels = [], [], []
@@ -440,6 +444,7 @@ class ChartView(QtWidgets.QWidget):
         self._draw_stalls()
         self._draw_advice()
         self._draw_level()
+        self._draw_reserves()
         self._draw_shapes()
         self._show_pin()
 
@@ -584,6 +589,27 @@ class ChartView(QtWidgets.QWidget):
     def _level_dropped(self, position: float) -> None:
         self.level_pos = position
         self.level_moved.emit(position)
+
+    def set_reserves(self, items: list) -> None:
+        """予約注文の線。items は (値段, 札の文字, 買い +1 / 売り -1)。"""
+        self.reserves = list(items)
+        self._draw_reserves()
+
+    def _draw_reserves(self) -> None:
+        for line in self.reserve_lines:
+            self.price.removeItem(line)
+        self.reserve_lines = []
+        if self.data is None:
+            return
+        for price, text, side in self.reserves:
+            color = RESERVE_COLORS[1 if side > 0 else -1]
+            line = pg.InfiniteLine(price, angle=0, movable=False,
+                                   pen=pg.mkPen(color, width=1.5, style=QtCore.Qt.PenStyle.DotLine))
+            line.label = pg.InfLineLabel(line, text, position=0.82, anchors=[(1, 1), (1, 1)],
+                                         color="w", fill=pg.mkBrush(color))
+            line.setZValue(3)
+            self.price.addItem(line, ignoreBounds=True)
+            self.reserve_lines.append(line)
 
     def _draw_level(self) -> None:
         """全体の損益がゼロになる株価の横線。縦軸の範囲は変えない。"""

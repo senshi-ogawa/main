@@ -44,7 +44,7 @@ class Plan(NamedTuple):
 def states(session: Session, closes: Dict[str, float], dates: Sequence[str], costs: Costs,
            rate: Callable[[dt.date, bool], float]) -> Dict[str, State]:
     """dates の各日の状態。建玉が変わらない間は、口座の計算を使い回す。"""
-    fills = sorted({d.fill_date for d in session.days if d.order and not d.rejected})
+    fills = sorted({d.fill_date for d in session.fills()})
     money = sorted({d for d, _amount in session.deposits})
     flags, covered, added, long, short = {"": (False, False)}, False, False, 0, 0
     for date in fills:
