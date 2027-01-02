@@ -9,6 +9,7 @@ from typing import List, Optional, Tuple
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from .. import APP_TITLE
 from .. import hourly as hr
 from .. import practice as pr
 from .. import practice_file as pf
@@ -29,7 +30,7 @@ class StartDialog(QtWidgets.QDialog):
     def __init__(self, files: List[pf.Info], resume: Optional[Tuple[str, str]], parent=None) -> None:
         super().__init__(parent)
         self.choice = None
-        self.setWindowTitle("株取引練習アプリ")
+        self.setWindowTitle(APP_TITLE)
         self.resize(620, 520)
         self.new = self._big("新しく練習を始める", "ファイルの新規作成")
         self.new.clicked.connect(lambda: self._choose("new"))
@@ -243,7 +244,7 @@ class PracticeFiles(QtCore.QObject):
             return []
 
     def show_title(self) -> None:
-        self.window.setWindowTitle((f"{self.document.stem} ― " if self.document else "") + "株取引練習アプリ")
+        self.window.setWindowTitle((f"{self.document.stem} ― " if self.document else "") + APP_TITLE)
 
     # --- 保存 ---
 

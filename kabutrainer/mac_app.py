@@ -1,4 +1,4 @@
-"""Mac で、ターミナルを出さずに開く起動用アプリ（~/Applications/株取引練習アプリ.app）を用意する。
+"""Mac で、ターミナルを出さずに開く起動用アプリ（~/Applications/CAST.app）を用意する。
 
 bootstrap.py から呼ばれる。標準ライブラリだけで動く。
 起動用アプリの中身は、このフォルダの bootstrap.py を --gui 付きで動かすだけの小さな台本で、
@@ -9,15 +9,18 @@ from __future__ import annotations
 import os
 import plistlib
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-APP_TITLE = "株取引練習アプリ"
+APP_TITLE = "CAST"
+OLD_TITLES = ("株取引練習アプリ",)  # 前の名前。同じ起動用アプリが二重に残らないように消す
+BUNDLE_ID = "io.github.senshi-ogawa.kabutrainer.launcher"
 ASSETS = Path(__file__).resolve().parent / "assets"
 
 SCRIPT = r"""#!/bin/bash
-# 株取引練習アプリの起動用（自動で作られたもの。run.command を開くと作り直される）
+# CAST の起動用（自動で作られたもの。run.command を開くと作り直される）
 ROOT={root}
 PY={python}
 LOG={log}
@@ -27,7 +30,7 @@ alert() {{
 on run argv
   set msg to item 1 of argv
   set logPath to item 2 of argv
-  set r to display dialog msg with title "株取引練習アプリ" buttons {{"くわしい記録を開く", "閉じる"}} default button "閉じる" with icon caution
+  set r to display dialog msg with title "CAST" buttons {{"くわしい記録を開く", "閉じる"}} default button "閉じる" with icon caution
   if button returned of r is "くわしい記録を開く" then do shell script "/usr/bin/open -e " & quoted form of logPath
 end run
 OSA
@@ -87,7 +90,7 @@ def _plist() -> bytes:
     return plistlib.dumps({
         "CFBundleName": APP_TITLE,
         "CFBundleDisplayName": APP_TITLE,
-        "CFBundleIdentifier": "io.github.senshi-ogawa.kabutrainer.launcher",
+        "CFBundleIdentifier": BUNDLE_ID,
         "CFBundleExecutable": "launch",
         "CFBundleIconFile": "AppIcon",
         "CFBundlePackageType": "APPL",
@@ -109,9 +112,22 @@ def _write_if_changed(path: Path, data: bytes, mode: int | None = None) -> bool:
     return True
 
 
+def remove_old(folder: Path) -> None:
+    """前の名前で作った起動用アプリを消す。このアプリが作ったもの（同じ ID）だけを消す。"""
+    for title in OLD_TITLES:
+        old = folder / f"{title}.app"
+        try:
+            info = plistlib.loads((old / "Contents" / "Info.plist").read_bytes())
+        except (OSError, plistlib.InvalidFileException, ValueError):
+            continue
+        if info.get("CFBundleIdentifier") == BUNDLE_ID:
+            shutil.rmtree(old, ignore_errors=True)
+
+
 def ensure(root: Path, python: str, log: Path, app: Path | None = None) -> bool:
     """起動用アプリを作るか、中身が変わっていれば作り直す。新しく作ったら True。"""
     app = app or app_path()
+    remove_old(app.parent)
     created = not app.exists()
     script = SCRIPT.format(root=shlex.quote(str(root)), python=shlex.quote(python), log=shlex.quote(str(log)))
     contents = app / "Contents"

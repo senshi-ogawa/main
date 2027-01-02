@@ -10,7 +10,7 @@ from typing import List, Optional
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from .. import __version__
+from .. import APP_FULL_NAME, APP_TITLE, __version__
 from .. import drawings as dr
 from .. import hourly as hr
 from .. import indicators as ind
@@ -77,7 +77,7 @@ class MainWindow(QtWidgets.QMainWindow):
                                          QtCore.QSettings.Format.IniFormat)
         fonts.apply(fonts.nearest(self.settings.value("font_scale", fonts.DEFAULT)))  # 部品を作る前に
 
-        self.setWindowTitle("株取引練習アプリ")
+        self.setWindowTitle(APP_TITLE)
         self.resize(1360, 860)
 
         saved = self.settings.value("interval")
@@ -269,7 +269,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for text, body in HELP.items():
             r.add_button(page, text, lambda t=text, b=body: self._show_help(t, b))
         r.add_button(page, "バージョン情報", lambda: self._show_help(
-            "バージョン情報", f"株取引練習アプリ {__version__}"))
+            "バージョン情報", f"{APP_TITLE} {__version__}\n{APP_FULL_NAME}\n分析と模擬売買の道場"))
         r.setCurrentIndex(3)
         r.currentChanged.connect(self._tab_changed)
         r.tabBarClicked.connect(self._tab_changed)
@@ -1207,7 +1207,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
 def run(db: Path) -> int:
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
-    app.setApplicationName("株取引練習アプリ")
+    app.setApplicationName(APP_TITLE)
     icon = Path(__file__).resolve().parents[1] / "assets" / "app_icon.png"
     if icon.exists():
         app.setWindowIcon(QtGui.QIcon(str(icon)))  # Dock・タスクバー・ウィンドウのアイコン

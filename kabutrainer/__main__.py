@@ -144,7 +144,7 @@ def cmd_gui(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="kabutrainer", description="株取引練習アプリ")
+    p = argparse.ArgumentParser(prog="kabutrainer", description="CAST（株取引の練習アプリ）")
     p.add_argument("--db", help="株価データベースの場所（省略時はユーザーのデータフォルダ）")
     sub = p.add_subparsers(dest="command")
 

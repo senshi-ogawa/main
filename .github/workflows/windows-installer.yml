@@ -40,8 +40,8 @@ jobs:
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           & $iscc /Qp "/DAppVersion=1.0.${{ github.run_number }}" packaging\windows\installer.iss
           if ($LASTEXITCODE) { exit 1 }
-          Get-Item dist\KabuTrainer-Setup.exe | Select-Object Name, Length
-          (Get-FileHash dist\KabuTrainer-Setup.exe).Hash
+          Get-Item dist\CAST-Setup.exe | Select-Object Name, Length
+          (Get-FileHash dist\CAST-Setup.exe).Hash
       - name: 入れて、動かして、消す
         shell: pwsh
         run: packaging\windows\check.ps1
@@ -53,6 +53,6 @@ jobs:
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v7
         with:
-          name: KabuTrainer-Setup
-          path: dist/KabuTrainer-Setup.exe
+          name: CAST-Setup
+          path: dist/CAST-Setup.exe
           archive: false  # ZIP にせず、そのままの1ファイルで受け取れるようにする
