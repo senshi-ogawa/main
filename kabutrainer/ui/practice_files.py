@@ -14,6 +14,7 @@ from .. import practice as pr
 from .. import practice_file as pf
 from .. import rules as rl
 from ..drawings import ShapeBook
+from . import fonts
 
 SAVE, DISCARD, CANCEL = "save", "discard", "cancel"
 # 変えても「保存していない変更」とみなさない、画面の置き方だけの項目
@@ -32,7 +33,7 @@ class StartDialog(QtWidgets.QDialog):
         self.resize(620, 520)
         self.new = self._big("新しく練習を始める", "ファイルの新規作成")
         self.new.clicked.connect(lambda: self._choose("new"))
-        label = QtWidgets.QLabel("<b style='font-size:16px'>練習の続きを行う</b>　ファイルを呼び出す")
+        label = QtWidgets.QLabel(fonts.sized("<b style='font-size:16px'>練習の続きを行う</b>　ファイルを呼び出す"))
         self.list = QtWidgets.QTreeWidget()
         self.list.setHeaderLabels(["ファイル名", "銘柄", "練習日", "保存した日時"])
         self.list.setRootIsDecorated(False)
@@ -79,7 +80,7 @@ class StartDialog(QtWidgets.QDialog):
         b = QtWidgets.QPushButton(f"{text}\n{note}")
         b.setAutoDefault(False)
         b.setMinimumHeight(72)
-        b.setStyleSheet("QPushButton { background:#2c8a4b; color:white; border:none; border-radius:10px;"
+        fonts.style(b, "QPushButton { background:#2c8a4b; color:white; border:none; border-radius:10px;"
                         "font-size:17px; font-weight:bold; } QPushButton:hover { background:#247a41; }")
         return b
 

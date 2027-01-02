@@ -4,13 +4,14 @@ from __future__ import annotations
 from typing import Optional
 
 from PySide6 import QtCore, QtWidgets
+from . import fonts
 
 
 class Balloon(QtWidgets.QLabel):
     def __init__(self) -> None:
         super().__init__()
         self.setObjectName("balloon")
-        self.setStyleSheet("#balloon { background:#fff3f3; color:#222; border:3px solid #d6303a;"
+        fonts.style(self, "#balloon { background:#fff3f3; color:#222; border:3px solid #d6303a;"
                            "border-radius:10px; padding:8px 12px; font-size:14px; }")
         self.setTextFormat(QtCore.Qt.TextFormat.RichText)
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -31,7 +32,7 @@ class Balloon(QtWidgets.QLabel):
             self.setParent(host)
             host.installEventFilter(self)
         self.anchor, self.beside = anchor, beside
-        self.setText(f"<span style='color:#d6303a; font-size:20px; font-weight:800;'>{title}</span><br>{text}")
+        self.setText(fonts.sized(f"<span style='color:#d6303a; font-size:20px; font-weight:800;'>{title}</span><br>{text}"))
         self.adjustSize()
         self.follow()
         self.show()

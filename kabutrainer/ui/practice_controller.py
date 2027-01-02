@@ -26,6 +26,7 @@ from .. import technique as tq
 from ..chart_data import ChartData
 from ..data.store import Symbol
 from ..drawings import ShapeBook
+from . import fonts
 from .balloon import Balloon
 from .costs_dialog import CostsDialog
 from .method_dialog import MethodDialog
@@ -388,7 +389,7 @@ class PracticeController(QtCore.QObject):
         if self.method_days:
             kept = sum(not broken for broken in self.method_days.values())
             note += f"{'<br>' if note else ''}型どおりだった日：{len(self.method_days)}{'本' if s.hourly else '日'}のうち{kept}{'本' if s.hourly else '日'}"
-        self.panel.position.setText(self.words(ps.to_html(s, view, after, note, method, self.show_advice)))
+        self.panel.position.setText(fonts.sized(self.words(ps.to_html(s, view, after, note, method, self.show_advice))))
 
     def toggle_advice(self) -> None:
         self.set_show_advice(not self.show_advice)

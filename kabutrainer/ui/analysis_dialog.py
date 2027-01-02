@@ -8,6 +8,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from ..analysis import DOWN, MATCH, NOTE, UP, Result, as_text, summary
 from ..hourly import full, words
 from ..pattern_stats import PatternStats
+from . import fonts
 
 ROLE = QtCore.Qt.ItemDataRole.UserRole
 ARROWS = {UP: ("↑ 上向き", "#d6303a"), DOWN: ("↓ 下向き", "#1f6fc4")}
@@ -69,7 +70,7 @@ class AnalysisDialog(QtWidgets.QDialog):
         self.detail.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
         note = QtWidgets.QLabel("<br>".join(([HOURLY_NOTE] if self.hourly else []) + result.notes + ([stats.note] if stats else []) + [NOTE]))
         note.setWordWrap(True)
-        note.setStyleSheet("color:#666; font-size:11px;")
+        fonts.style(note, "color:#666; font-size:11px;")
         self.copy = QtWidgets.QPushButton("結果をコピー")
         self.copy.clicked.connect(self._copy)
         close = QtWidgets.QPushButton("閉じる")

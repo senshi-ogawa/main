@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from PySide6 import QtCore, QtWidgets
+from . import fonts
 
 
 class FloatingBox(QtWidgets.QFrame):
@@ -14,7 +15,7 @@ class FloatingBox(QtWidgets.QFrame):
         self.setCursor(QtCore.Qt.CursorShape.ArrowCursor)  # 下のチャートの十字を引き継がない
         self._grab = None
         self.title = QtWidgets.QLabel(f"⠿ {title}（ここをドラッグで移動）")
-        self.title.setStyleSheet("color:#555; font-size:12px;")
+        fonts.style(self.title, "color:#555; font-size:12px;")
         self.title.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
     def place(self, x: int, y: int) -> None:

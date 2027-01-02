@@ -14,6 +14,7 @@ from ..hourly import full, short
 from ..position import price_text
 from ..practice import LIMIT, STOP
 from .floating_box import FloatingBox
+from . import fonts
 
 # (名前, 表示, 色)。並びは左上から右へ
 BUTTONS = (("back", "◀ 1日戻る", "#6b7280"), ("next", "1日進める ▶", "#2c8a4b"),
@@ -34,7 +35,7 @@ def _button(text: str, slot=None, height: int = 34) -> QtWidgets.QPushButton:
     b.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
     b.setAutoDefault(False)
     b.setMinimumHeight(height)
-    b.setStyleSheet(
+    fonts.style(b,
         "QPushButton { background:white; color:black; border:2px solid #999; border-radius:8px;"
         "font-size:15px; font-weight:bold; padding:2px 8px; }"
         f"QPushButton:hover {{ background:{HOVER}; border-color:#1f6fc4; }}"
@@ -101,7 +102,8 @@ class Holdings(QtWidgets.QScrollArea):
                        f"予約中の注文：{len(self.reserves)}件</div>"
                        + "".join(f"<div style='font-size:{small + 1}px; color:#333;'>{text}</div>"
                                  for text in self.reserves))
-        return head + (f"<table width='100%' cellspacing='0' cellpadding='0'>{rows}</table>" if rows else "") + waiting
+        return fonts.sized(head + (f"<table width='100%' cellspacing='0' cellpadding='0'>{rows}</table>" if rows else "")
+                           + waiting)
 
     def fit(self, width: int, room: int) -> None:
         """幅 width、高さ room までに収める。"""
@@ -129,7 +131,7 @@ class LotRow(QtWidgets.QFrame):
             f"#lot:hover {{ background:{HOVER}; border-color:#1f6fc4; }}")
         text = QtWidgets.QLabel(
             f"{full(date)}　{price:,.5g}　{qty:,}株{f'（{name}）' if name else ''}<br>今なら {gain:+,.0f}円")
-        text.setStyleSheet("color:black; font-size:13px;")
+        fonts.style(text, "color:black; font-size:13px;")
         text.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.quantity = QtWidgets.QSpinBox()
         self.quantity.setRange(unit, qty)
@@ -171,7 +173,7 @@ class ActionBox(FloatingBox):
             button.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
             button.setAutoDefault(False)
             button.setMinimumSize(140, 48)
-            button.setStyleSheet(
+            fonts.style(button,
                 f"QPushButton {{ background:{color}; color:white; border:none; border-radius:8px;"
                 "font-size:18px; font-weight:bold; }"
                 "QPushButton:pressed { padding-top:3px; }")
@@ -188,7 +190,7 @@ class ActionBox(FloatingBox):
         self.area = QtWidgets.QVBoxLayout()  # 「買う」「売る」の続き
         self.order = QtWidgets.QLabel()
         self.order.setWordWrap(True)
-        self.order.setStyleSheet("color:black; font-size:14px; font-weight:bold;")
+        fonts.style(self.order, "color:black; font-size:14px; font-weight:bold;")
         self.order.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
         self.cancel = _button("注文を取り消す")
         self.finish = _button("練習を終了する")
@@ -228,10 +230,10 @@ class ActionBox(FloatingBox):
         amount = round(value)
         color = GAIN if amount > 0 else LOSS if amount < 0 else EVEN
         number = f"{amount:+,}" if amount else "0"
-        label.setText(
+        label.setText(fonts.sized(
             f"<span style='color:#333; font-size:14px; font-weight:bold;'>{name}</span>"
             f"<span style='color:{color}; font-size:14px;'>　{note}</span><br>"
-            f"<span style='color:{color}; font-size:32px; font-weight:800;'>{number}円</span>")
+            f"<span style='color:{color}; font-size:32px; font-weight:800;'>{number}円</span>"))
 
     def show_holdings(self) -> None:
         """保有中の建玉をすべて、箱のいちばん下に出す。"""
@@ -312,7 +314,7 @@ class ActionBox(FloatingBox):
         layout = QtWidgets.QHBoxLayout(row)
         layout.setContentsMargins(0, 0, 0, 0)
         text = QtWidgets.QLabel(f"{label}数")
-        text.setStyleSheet("color:black; font-size:14px;")
+        fonts.style(text, "color:black; font-size:14px;")
         layout.addWidget(text)
         layout.addWidget(self.quantity, 1)
         self.area.addWidget(row)
@@ -379,7 +381,7 @@ class ActionBox(FloatingBox):
         scroll.setWidget(inner)
         scroll.setFixedHeight(min(170, inner.sizeHint().height() + 2))
         hint = QtWidgets.QLabel(f"{verb}分をクリック（右の欄で数を変えられます）")
-        hint.setStyleSheet("color:#555; font-size:12px;")
+        fonts.style(hint, "color:#555; font-size:12px;")
         self.area.addWidget(hint)
         self.area.addWidget(scroll)
         self._choice("all", f"全部{verb}", lambda: self._all(sign, bool(credit)), 36)
@@ -394,7 +396,7 @@ class ActionBox(FloatingBox):
         layout.setContentsMargins(0, 0, 0, 0)
         for label, widget in zip(pairs[::2], pairs[1::2]):
             text = QtWidgets.QLabel(label)
-            text.setStyleSheet("color:black; font-size:14px;")
+            fonts.style(text, "color:black; font-size:14px;")
             layout.addWidget(text)
             layout.addWidget(widget, 1)
         self.area.addWidget(row)
@@ -431,7 +433,7 @@ class ActionBox(FloatingBox):
         waiting = practice.waiting()
         if waiting:
             title = QtWidgets.QLabel(f"予約中の注文（{len(waiting)}件）")
-            title.setStyleSheet("color:#333; font-size:13px; font-weight:bold;")
+            fonts.style(title, "color:#333; font-size:13px; font-weight:bold;")
             self.area.addWidget(title)
         for r in waiting:
             row = QtWidgets.QWidget()
@@ -439,7 +441,7 @@ class ActionBox(FloatingBox):
             layout.setContentsMargins(0, 0, 0, 0)
             text = QtWidgets.QLabel(practice.reserve_label(r))
             text.setToolTip(f"{full(r.placed)} に予約")
-            text.setStyleSheet("color:black; font-size:13px;")
+            fonts.style(text, "color:black; font-size:13px;")
             layout.addWidget(text, 1)
             cancel = _button("取消", lambda i=r.id: self._cancel(i), 28)
             layout.addWidget(cancel)
