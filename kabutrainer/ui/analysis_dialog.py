@@ -6,7 +6,8 @@ from typing import Optional
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from ..analysis import DOWN, MATCH, NOTE, UP, Result, as_text, summary
+from ..analysis import (DEFINITION_COLOR, DOWN, MATCH, NOTE, UP, Result, as_text, definition, definition_html,
+                        summary)
 from ..hourly import full, words
 from ..pattern_stats import PatternStats
 from ..technique import MINE
@@ -75,6 +76,15 @@ class AnalysisDialog(QtWidgets.QDialog):
                 font.setBold(True)
                 item.setFont(1, font)
             groups[f.category].addChild(item)
+            if definition(f.name):   # すぐ下の行に、法則の定義を赤い太字で出す
+                rule = QtWidgets.QTreeWidgetItem(item, [definition(f.name)])
+                rule.setFirstColumnSpanned(True)
+                rule.setData(0, ROLE, n)
+                rule.setToolTip(0, definition(f.name))
+                rule.setForeground(0, QtGui.QBrush(QtGui.QColor(DEFINITION_COLOR)))
+                font = rule.font(0)
+                font.setBold(True)
+                rule.setFont(0, font)
             firsts.append(item)
         self.tree.expandAll()
         self.detail = QtWidgets.QLabel()
@@ -131,10 +141,10 @@ class AnalysisDialog(QtWidgets.QDialog):
         if n is None:
             return
         f = self.result_data.findings[n]
-        self.detail.setText(f"<b>{f.name}</b>（{f.grade}、近さ {f.score}%）<br>{words(f.reading, self.hourly)}"
+        self.detail.setText(f"<b>{f.name}</b>（{f.grade}、近さ {f.score}%）{definition_html(f.name)}<br>{words(f.reading, self.hourly)}"
                             f"<br><b>確かめる点：</b>{words(f.check, self.hourly)}"
                             + (f"<br>{self.stats.sentence(f)}" if self.stats else ""))
-        self.chart.show_hint(f.points, f.lines, f.name.split("（")[0])
+        self.chart.show_hint(f.points, f.lines, f.name.split("（")[0], definition_html(f.name))
 
     def set_forecast(self, html: str) -> None:
         if self.forecast is not None:

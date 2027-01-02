@@ -343,6 +343,20 @@ class TestElliottGranville(unittest.TestCase):
         found = [f for f in an.analyze(d, len(d) - 60, len(d) - 1).findings if f.name.startswith("グランビル")]
         self.assertIn("グランビルの法則 買い②（25日線）", [f.name for f in found])
         self.assertTrue(all(rs._row(f.name) for f in found))
+        rule = "（上向きの平均線を価格がいったん下回り、また上に戻ったら買い）"
+        self.assertEqual(an.definition("グランビルの法則 買い②（25日線）"), rule)
+        self.assertIn(f"買い②（25日線）{rule}", an.as_text(an.analyze(d, len(d) - 60, len(d) - 1), "題", d.dates))
+
+    def test_granville_definition_is_shown_in_red_and_bold(self):
+        names = [row[0] for row in rs._TABLE if row[0].startswith(an.GRANVILLE)]
+        self.assertEqual(len(names), 8)
+        self.assertEqual(len({an.definition(f"{n}（25日線）") for n in names} - {""}), 8)   # 8つとも定義がある
+        self.assertEqual(an.definition("ゴールデンクロス"), "")
+        reason = rs.Reason(f"{names[0]}（25日線）", "理由", an.UP, False, 0.1, rs.AVERAGES)
+        html = ol._scenario(1, ol.Scenario(0, 10, 0.5, 0.4, 1, 2, [reason]), 1)
+        self.assertIn(f"{names[0]}（25日線）</b><span style='color:#d00000; font-weight:bold;'>（平均線が", html)
+        other = ol._scenario(1, ol.Scenario(0, 10, 0.5, 0.4, 1, 2, [reason._replace(name="ゴールデンクロス")]), 1)
+        self.assertIn("ゴールデンクロス</b>：理由", other)
         # 下向きの線から大きく下に離れる（買い④）
         d = path([(200, 100), (60, 100), (40, 80), (5, 60), (1, 58)], noise=0.004)
         self.assertTrue(any(n.startswith("グランビルの法則 買い④") for n in self.names(d, 60)))
