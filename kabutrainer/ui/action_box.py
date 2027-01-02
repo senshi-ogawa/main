@@ -45,6 +45,21 @@ def _button(text: str, slot=None, height: int = 34) -> QtWidgets.QPushButton:
     return b
 
 
+BUY_COLOR, SELL_COLOR = BUTTONS[2][2], BUTTONS[3][2]
+DECIDE_HOVER = {BUY_COLOR: "#b0202a", SELL_COLOR: "#15569c"}
+
+
+def paint_decide(b: QtWidgets.QPushButton, side: int) -> None:
+    """押すと注文が決まるボタンを、買いは赤、売りは青の塗りつぶしで目立たせる。"""
+    color = BUY_COLOR if side > 0 else SELL_COLOR
+    fonts.style(b,
+        f"QPushButton {{ background:{color}; color:white; border:2px solid {color}; border-radius:8px;"
+        "font-size:16px; font-weight:bold; padding:2px 8px; }"
+        f"QPushButton:hover {{ background:{DECIDE_HOVER[color]}; border-color:{DECIDE_HOVER[color]}; }}"
+        "QPushButton:pressed { padding-top:4px; }"
+        "QPushButton:disabled { background:#d9d9d9; border-color:#d9d9d9; color:#888; }")
+
+
 class Holdings(QtWidgets.QScrollArea):
     """保有中の建玉の一覧。入りきらないときは字を小さくし、次に1件を1行にまとめ、行の間を詰める。
 
@@ -320,7 +335,7 @@ class ActionBox(FloatingBox):
         layout.addWidget(text)
         layout.addWidget(self.quantity, 1)
         self.area.addWidget(row)
-        self._choice("ok", f"この数で{label}", lambda: self._confirm(side, mode, credit))
+        paint_decide(self._choice("ok", f"この数で{label}", lambda: self._confirm(side, mode, credit), 44), side)
         self.fit()
         self.asking = (side, mode, credit)
         self.quantity.valueChanged.connect(lambda _: self.recheck())
@@ -386,7 +401,7 @@ class ActionBox(FloatingBox):
         fonts.style(hint, "color:#555; font-size:12px;")
         self.area.addWidget(hint)
         self.area.addWidget(scroll)
-        self._choice("all", f"全部{verb}", lambda: self._all(sign, bool(credit)), 36)
+        paint_decide(self._choice("all", f"全部{verb}", lambda: self._all(sign, bool(credit)), 40), -sign)
         self.fit()
 
     # --- 予約注文 ---
@@ -430,8 +445,8 @@ class ActionBox(FloatingBox):
         self._row("値段", self.price, "数量", self.amount)
         self.kind.currentIndexChanged.connect(lambda _: self._kind_changed())
         self.mode.currentIndexChanged.connect(lambda _: self._mode_changed())
+        self._choice("place", "予約する", self._place, 44)
         self._kind_changed()
-        self._choice("place", "予約する", self._place)
         waiting = practice.waiting()
         if waiting:
             title = QtWidgets.QLabel(f"予約中の注文（{len(waiting)}件）")
@@ -453,6 +468,8 @@ class ActionBox(FloatingBox):
     def _kind_changed(self) -> None:
         side, _kind = self.kind.currentData()
         practice = self.practice
+        if "place" in self.choices:
+            paint_decide(self.choices["place"], side)
         unit = "通貨" if practice.session.fx else "株"
         self.mode.blockSignals(True)
         self.mode.clear()
