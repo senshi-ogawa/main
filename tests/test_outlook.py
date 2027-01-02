@@ -167,7 +167,7 @@ class TestAverages(unittest.TestCase):
     def test_standard_names_match_the_bundled_record(self):
         keys = PatternStats.load(Path("/なし")).data["patterns"]
         names = {f"{f.name}|{f.direction}" for s in range(30) for f in an.analyze(walk(400, s), 340, 399).findings
-                 if f.category == an.AVERAGE}
+                 if f.category == an.AVERAGE and not f.name.startswith(an.GRANVILLE)}   # 新しい手法は、まだ集計がない
         self.assertTrue(names and names <= set(keys), names - set(keys))
 
 
@@ -309,3 +309,40 @@ class TestOwnTechniques(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent
         self.assertFalse(list(root.glob("**/techniques*.json")))
         self.assertIn("techniques*.json", (root / ".gitignore").read_text())
+
+
+def path(points, noise=0.0005, seed=3) -> ChartData:
+    """折れ線をつないだ株価。points は (本数, 値段)。"""
+    close = np.concatenate([np.linspace(a, b, n, endpoint=False) for (n, a), (_m, b) in zip(points, points[1:])]
+                           + [[points[-1][1]]])
+    close = close * np.exp(np.random.default_rng(seed).normal(0, noise, len(close)))
+    dates = [dt.date(2010, 1, 1) + dt.timedelta(days=i) for i in range(len(close))]
+    return ChartData(dates, close, close * 1.003, close * 0.997, close, np.full(len(close), 1000.0))
+
+
+class TestElliottGranville(unittest.TestCase):
+    def names(self, d, width=None):
+        return [f.name for f in an.analyze(d, len(d) - (width or len(d)), len(d) - 1).findings]
+
+    def test_elliott_five_waves(self):
+        # 第1波 100→120、第2波 →110、第3波 →145、第4波 →135、第5波 →155
+        d = path([(10, 100), (10, 120), (10, 110), (15, 145), (8, 135), (10, 155), (1, 155)])
+        self.assertIn("エリオット波動（上げの第5波）", self.names(d))
+        # 第4波が第1波の高値に入り込めば、5つの波とは数えない
+        d = path([(10, 100), (10, 120), (10, 110), (15, 145), (8, 118), (10, 155), (1, 155)])
+        self.assertNotIn("エリオット波動（上げの第5波）", self.names(d))
+        # 下げの第3波の途中
+        d = path([(10, 200), (10, 180), (10, 190), (10, 160), (1, 160)])
+        found = [f for f in an.analyze(d, 0, len(d) - 1).findings if f.name.startswith("エリオット")]
+        self.assertEqual([(f.name, f.direction) for f in found], [("エリオット波動（下げの第3波）", an.DOWN)])
+        self.assertTrue(rs.reasons(found)[0].why)
+
+    def test_granville(self):
+        # 上向きの25日線を、終値がいったん割ってまた上に戻る（買い②）
+        d = path([(80, 100), (20, 130), (4, 124), (3, 133), (1, 134)], noise=0.0)
+        found = [f for f in an.analyze(d, len(d) - 60, len(d) - 1).findings if f.name.startswith("グランビル")]
+        self.assertIn("グランビルの法則 買い②（25日線）", [f.name for f in found])
+        self.assertTrue(all(rs._row(f.name) for f in found))
+        # 下向きの線から大きく下に離れる（買い④）
+        d = path([(200, 100), (60, 100), (40, 80), (5, 60), (1, 58)], noise=0.004)
+        self.assertTrue(any(n.startswith("グランビルの法則 買い④") for n in self.names(d, 60)))
