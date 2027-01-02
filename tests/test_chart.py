@@ -267,6 +267,41 @@ class TestWindow(unittest.TestCase):
         self.wait_update()
         self.assertIn("通信エラー", self.win.status.text())
 
+    def test_time_bar_moves_the_period(self):
+        bar, price = self.win.time_bar, self.win.chart.price
+        self.assertTrue(bar.isEnabled())
+        self.assertEqual(bar.value(), bar.maximum())  # 初めは最新の足が見えている
+        x0, x1 = price.viewRange()[0]
+        bar.setValue(0)
+        a, b = price.viewRange()[0]
+        self.assertAlmostEqual(a, self.win.chart.time_limits()[0], places=3)
+        self.assertAlmostEqual(b - a, x1 - x0, places=3)  # 幅は変えない
+        for pane in self.win.chart.panes:
+            self.assertAlmostEqual(pane.plot.viewRange()[0][0], a, places=3)
+        bar.triggerAction(bar.SliderAction.SliderPageStepAdd)
+        self.assertAlmostEqual(price.viewRange()[0][0], b, delta=0.1)
+        bar.setValue(bar.maximum())
+        self.assertAlmostEqual(price.viewRange()[0][1], x1, delta=0.1)
+
+    def test_time_bar_follows_the_chart(self):
+        bar, chart = self.win.time_bar, self.win.chart
+        page = bar.pageStep()
+        chart.zoom_x(0.5)
+        self.assertAlmostEqual(bar.pageStep(), page / 2, delta=1)
+        chart.price.setXRange(50, 100, padding=0)
+        self.assertAlmostEqual(bar.value() / bar.singleStep(), 50 - chart.time_limits()[0], delta=0.1)
+        self.assertAlmostEqual(chart.price.viewRange()[0][0], 50, places=3)  # 合わせるだけで、動かさない
+        chart.show_period("すべて")
+        self.pick("9999")
+        self.assertFalse(bar.isEnabled())
+        self.pick("2914")
+        self.assertTrue(bar.isEnabled())
+        self.assertEqual(bar.value(), bar.maximum())
+
+    def test_time_bar_leaves_the_keyboard_to_practice(self):
+        self.assertEqual(self.win.time_bar.focusPolicy(), QtCore.Qt.FocusPolicy.NoFocus)
+        self.assertFalse(self.win.chart.isAncestorOf(self.win.time_bar))  # 撮影した画像に写らない
+
 
 if __name__ == "__main__":
     unittest.main()
