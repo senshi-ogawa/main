@@ -831,9 +831,9 @@ class PracticeController(QtCore.QObject):
         return count
 
     def import_settings(self, path: Path) -> bool:
-        """「すべて書き出し」のファイルから、指標・手数料・画面配置を取り込む。"""
+        """「すべて書き出し」のファイルから、インジケータ・手数料・画面配置を取り込む。"""
         data = json.loads(path.read_text(encoding="utf-8")).get("settings")
-        if not data or not self._confirm("指標・手数料・画面配置の設定も、このファイルの内容に置き換えますか？"):
+        if not data or not self._confirm("インジケータ・手数料・画面配置の設定も、このファイルの内容に置き換えますか？"):
             return False
         costs = pr.Costs(**data["costs"])
         self.window.apply_settings(data)

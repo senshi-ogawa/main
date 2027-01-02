@@ -1,11 +1,11 @@
-"""ローソク足と指標のチャート。
+"""ローソク足とインジケータのチャート。
 
 ホイールで拡大縮小、トラックパッドの横スワイプか Shift + ドラッグで期間を移動する。
 左ドラッグは期間の選択 (網がけと本数の表示)、右クリックはメニュー。
 クリックした日には縦の線が残る。同じ日をもう一度クリックするか Esc で消える。
 描画の道具を選んでいる間の左ドラッグは図形を描き、選んだ図形の上では図形を動かす。
 縦軸は見えている範囲に自動で合わせる。右の価格の目盛りをドラッグかホイールすると手動になる。
-サブ枠 (出来高・RSI など) は横軸を共有し、境界をドラッグして高さを変えられる。
+下の枠 (出来高・RSI など) は横軸を共有し、境界をドラッグして高さを変えられる。
 """
 from __future__ import annotations
 
@@ -419,9 +419,12 @@ class ChartView(QtWidgets.QWidget):
             values = self.values[next(n for n, i in enumerate(self.indicators) if i is pane.indicator)]
             self._draw(pane, pane.indicator, values)
             if pane.indicator.key in ("rsi", "stoch"):
-                for level in ((30, 70) if pane.indicator.key == "rsi" else (20, 80)):
+                low, high = (30, 70) if pane.indicator.key == "rsi" else (20, 80)
+                for level, name in ((low, "売られすぎの目安"), (high, "買われすぎの目安")):
                     pane.plot.addItem(pg.InfiniteLine(
-                        level, angle=0, pen=pg.mkPen("#cccccc", style=QtCore.Qt.PenStyle.DashLine)),
+                        level, angle=0, pen=pg.mkPen("#cccccc", style=QtCore.Qt.PenStyle.DashLine),
+                        label=f"{level} {name}",
+                        labelOpts={"position": 1.0, "anchors": [(1, 0.5), (1, 0.5)], "color": "#888888"}),
                         ignoreBounds=True)
         for pane in self.panes:
             pane.date_axis.set_data(self.data)
@@ -1208,22 +1211,31 @@ class ChartView(QtWidgets.QWidget):
         if d.volume.any():
             parts.append(f"出来高 {d.volume[i]:,.0f}")
 
-        legend = []
+        def named(indicator, values, number) -> str:
+            """「転換線 3,449.0  基準線 3,445.5」のように、線の名前と色を付けて並べる。"""
+            one = len(indicator.spec.lines) == 1
+            return "&nbsp; ".join(
+                colored(c, ("" if one else f"{line.label} ") + number(y[i]))
+                for line, c, y in zip(indicator.spec.lines, indicator.colors, values)
+                if one or np.isfinite(y[i]))  # 遅行スパンの最新のように、まだない値は出さない
+
+        legend, rows = [], []
         for indicator, values in zip(self.indicators, self.values):
             if indicator.spec.place != ind.OVERLAY:
                 continue
-            nums = " ".join(price(y[i]) if np.isfinite(y[i]) else "-" for y in values)
-            legend.append(colored(indicator.colors[0], f"{indicator.title}：{nums}"))
+            if len(indicator.spec.lines) == 1:
+                legend.append(colored(indicator.colors[0], f"{indicator.title}：")
+                              + named(indicator, values, lambda v: price(v) if np.isfinite(v) else "-"))
+            else:  # 線が何本もあるインジケータは、1行ずつ使う
+                rows.append(f"<b>{indicator.title}</b>&nbsp; " + named(indicator, values, price))
         for pane in self.panes[1:]:
             values = self.values[next(n for n, x in enumerate(self.indicators) if x is pane.indicator)]
             if pane.indicator.key == "volume":
                 text = f"出来高 {d.volume[i]:,.0f}"
             else:
-                nums = "  ".join(
-                    colored(c, f"{y[i]:,.2f}" if np.isfinite(y[i]) else "-")
-                    for c, y in zip(pane.indicator.colors, values))
-                text = f"{pane.indicator.title}  {nums}"
+                text = f"<b>{pane.indicator.title}</b>&nbsp; " + named(
+                    pane.indicator, values, lambda v: f"{v:,.2f}" if np.isfinite(v) else "-")
             pane.label.setHtml(f"<span style='color:#444444'>{text}</span>")
         gap = "&nbsp;&nbsp; "
-        # 行数が変わるとチャートの高さが動くので、指標がなくても2行にする
-        self.info.setText(gap.join(parts) + "<br>" + (gap.join(legend) or "&nbsp;"))
+        # カーソルの位置で行数が変わるとチャートの高さが動くので、行数はインジケータの数だけで決める
+        self.info.setText("<br>".join([gap.join(parts), gap.join(legend) or "&nbsp;", *rows]))

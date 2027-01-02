@@ -184,6 +184,65 @@ class TestWindow(unittest.TestCase):
         self.win.set_indicators(ind.defaults())
         self.assertEqual(len(chart.panes), 1)
 
+    def test_indicator_buttons_show_and_hide(self):
+        buttons, chart = self.win.indicator_buttons, self.win.chart
+        self.assertEqual([k for k, b in buttons.items() if b.isChecked()], ["volume"])
+        for key in ("ichimoku", "macd", "rsi"):
+            buttons[key].click()
+            self.assertTrue(buttons[key].isChecked())
+        self.assertEqual([p.indicator.key for p in chart.panes[1:]], ["volume", "macd", "rsi"])
+        chart.indicators[-1].params["period"] = 9
+        buttons["rsi"].click()
+        self.assertFalse(buttons["rsi"].isChecked())
+        self.assertNotIn("rsi", [i.key for i in chart.indicators])
+        buttons["rsi"].click()  # 消す前の設定で戻る
+        self.assertEqual(chart.indicators[-1].title, "RSI（9）")
+        self.win.set_indicators(ind.defaults())
+        self.assertFalse(buttons["macd"].isChecked())
+
+    def test_every_indicator_is_in_one_group(self):
+        keys = [k for _, _, group in ind.GROUPS for k in group]
+        self.assertEqual(sorted(keys), sorted(ind.SPECS))
+        self.assertEqual(sorted([*self.win.indicator_buttons, *ind.AVERAGES]), sorted(keys))
+
+    def test_heading_wraps_with_its_buttons(self):
+        page = self.win.indicator_buttons["rsi"].parentWidget()
+        labels = page.findChildren(QtWidgets.QLabel)
+        self.assertEqual([l.text() for l in labels], ["トレンド系", "オシレーター系", "出来高系", "設定"])
+        items = [page.flow.itemAt(i).widget() for i in range(page.flow.count())]
+        for width in range(300, 1400, 50):
+            page.flow.setGeometry(QtCore.QRect(0, 0, width, 400))
+            for label in labels:
+                button = items[items.index(label) + 1]
+                self.assertAlmostEqual(label.geometry().center().y(), button.geometry().center().y(), delta=3)
+                self.assertLessEqual(button.geometry().right(), width)
+
+    def test_numbers_carry_the_names_of_their_lines(self):
+        for key in ("ichimoku", "macd", "rsi"):
+            self.win.add_indicator(key)
+        chart = self.win.chart
+        chart._show_info(len(chart.data) - 1)
+        text = chart.info.text()
+        for name in ("一目均衡表（9・26・52）", "転換線 ", "基準線 ", "先行スパンA ", "先行スパンB "):
+            self.assertIn(name, text)
+        self.assertNotIn("遅行スパン", text)  # 最新の足にはまだ値がない
+        lines = text.count("<br>")
+        chart._show_info(100)
+        self.assertIn("遅行スパン ", chart.info.text())
+        chart._show_info(0)  # 値がまだなくても、行数は同じ
+        self.assertEqual(chart.info.text().count("<br>"), lines)
+        chart._show_info(len(chart.data) - 1)
+        macd, rsi = (p.label.toPlainText() for p in chart.panes[2:])
+        self.assertIn("シグナル", macd)
+        self.assertTrue(rsi.startswith("RSI（14）"), rsi)
+
+    def test_dialog_can_add_the_same_band_twice(self):
+        dialog = IndicatorDialog(self.win.chart.indicators)
+        dialog.add_other("bb")
+        dialog.add_other("bb")
+        self.assertEqual([i.key for i in dialog.items[-2:]], ["bb", "bb"])
+        self.assertEqual(dialog.list.currentRow(), len(dialog.items) - 1)
+
     def test_period_buttons_keep_panes_aligned(self):
         self.win.add_indicator("rsi")
         for name, button in self.win.period_buttons.items():
@@ -220,7 +279,7 @@ class TestWindow(unittest.TestCase):
         dialog = IndicatorDialog(self.win.chart.indicators)
         dialog.add_average("ema")
         new = dialog.items[dialog.list.currentRow()]
-        self.assertEqual((dialog.list.currentRow(), new.key, new.title), (3, "ema", "EMA 10"))
+        self.assertEqual((dialog.list.currentRow(), new.key, new.title), (3, "ema", "指数平均 10"))
         self.assertEqual(dialog.remove.text(), "この移動平均線を削除")
         for _ in range(9):
             dialog.add_average("sma")
@@ -239,7 +298,7 @@ class TestWindow(unittest.TestCase):
         self.assertFalse(dialog.remove.isEnabled())
         dialog.add_average("sma")
         self.win.set_indicators(dialog.items)
-        self.assertEqual([i.title for i in self.win.chart.indicators], ["SMA 5"])
+        self.assertEqual([i.title for i in self.win.chart.indicators], ["移動平均 5"])
 
     def test_stale_symbol_only_is_refreshed(self):
         self.assertTrue(self.win.needs_refresh(JT))

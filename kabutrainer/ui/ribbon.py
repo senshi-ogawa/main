@@ -35,6 +35,14 @@ class Ribbon(QtWidgets.QTabWidget):
         self.buttons[text] = button
         return button
 
+    def add_label(self, page: FlowBox, text: str) -> QtWidgets.QLabel:
+        """ボタンのまとまりの見出し。"""
+        label = QtWidgets.QLabel(text)
+        label.setStyleSheet("color:#555; font-weight:bold; padding-left:8px;")
+        label.setProperty("heading", True)
+        page.flow.addWidget(label)
+        return label
+
     def resizeEvent(self, ev) -> None:
         super().resizeEvent(ev)
         for i in range(self.count()):  # 隠れているタブも揃え、切り替えても高さが変わらないようにする

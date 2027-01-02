@@ -1,4 +1,4 @@
-"""指標の数値・色・太さを変え、移動平均線を足し引きする画面。OK を押すまで元の設定は変えない。"""
+"""インジケータの数値・色・太さを変え、移動平均線を足し引きする画面。OK を押すまで元の設定は変えない。"""
 from __future__ import annotations
 
 import copy
@@ -12,7 +12,7 @@ from .. import indicators as ind
 class IndicatorDialog(QtWidgets.QDialog):
     def __init__(self, items: List[ind.Indicator], parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("指標の設定")
+        self.setWindowTitle("インジケータの設定")
         self.resize(640, 420)
         self.items = copy.deepcopy(items)
 
@@ -23,15 +23,23 @@ class IndicatorDialog(QtWidgets.QDialog):
         for key in ind.AVERAGES:
             menu.addAction(ind.SPECS[key].label, lambda k=key: self.add_average(k))
         self.add.setMenu(menu)
+        self.more = QtWidgets.QPushButton("ほかのインジケータを追加")
+        menu = QtWidgets.QMenu(self.more)
+        for name, _, keys in ind.GROUPS:
+            for key in keys:
+                if key not in ind.AVERAGES:
+                    menu.addAction(f"{name}：{ind.SPECS[key].label}", lambda k=key: self.add_other(k))
+        self.more.setMenu(menu)
         self.remove = QtWidgets.QPushButton()
         self.remove.clicked.connect(self.remove_current)
         self.count = QtWidgets.QLabel()
-        for b in (self.add, self.remove):
+        for b in (self.add, self.more, self.remove):
             b.setAutoDefault(False)
         left = QtWidgets.QVBoxLayout()
         left.addWidget(self.list)
         left.addWidget(self.count)
         left.addWidget(self.add)
+        left.addWidget(self.more)
         left.addWidget(self.remove)
 
         self.form_box = QtWidgets.QScrollArea()
@@ -68,6 +76,11 @@ class IndicatorDialog(QtWidgets.QDialog):
         self.items.insert(row, new)
         self._fill(row)
 
+    def add_other(self, key: str) -> None:
+        """移動平均線でないインジケータを最後に足す。σの違うバンドのように、同じインジケータを2つ出すこともできる。"""
+        self.items.append(ind.Indicator.new(key))
+        self._fill(len(self.items) - 1)
+
     def remove_current(self) -> None:
         row = self.list.currentRow()
         if 0 <= row < len(self.items):
@@ -78,7 +91,7 @@ class IndicatorDialog(QtWidgets.QDialog):
         page = QtWidgets.QWidget()
         form = QtWidgets.QFormLayout(page)
         average = 0 <= row < len(self.items) and self.items[row].key in ind.AVERAGES
-        self.remove.setText("この移動平均線を削除" if average else "この指標を削除")
+        self.remove.setText("この移動平均線を削除" if average else "このインジケータを削除")
         self.remove.setEnabled(0 <= row < len(self.items))
         if 0 <= row < len(self.items):
             item = self.items[row]

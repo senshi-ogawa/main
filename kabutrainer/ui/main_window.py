@@ -49,6 +49,9 @@ def last_weekday_before(today: dt.date) -> dt.date:
     return d
 
 
+PRESSED = "QToolButton:checked { background:#2f6fb0; color:white; font-weight:bold; }"  # 選んでいるボタン
+
+
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self, db: Path, auto_refresh: bool = False) -> None:
         super().__init__()
@@ -181,16 +184,31 @@ class MainWindow(QtWidgets.QMainWindow):
         r.add_button(page, "全消去", self.ask_clear_shapes)
         self._show_tool(self.chart.tool)
         self._show_shape_style()
-        page = r.add_page("指標")
-        for text, place in (("重ねる指標を追加", ind.OVERLAY), ("サブ枠を追加", ind.PANE)):
-            button = r.add_button(page, text, lambda: None)
-            menu = QtWidgets.QMenu(button)
-            for spec in ind.SPECS.values():
-                if spec.place == place:
-                    menu.addAction(spec.label, lambda k=spec.key: self.add_indicator(k))
-            button.setMenu(menu)
-            button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
-        r.add_button(page, "設定・削除", self._edit_indicators)
+        page = r.add_page("インジケータ")
+        self.indicator_buttons = {}
+        self._put_away: dict = {}  # ボタンで消したインジケータ。もう一度押すと同じ設定で出す
+        for name, about, keys in ind.GROUPS:
+            label = r.add_label(page, name)
+            label.setToolTip(about)
+            if ind.AVERAGES[0] in keys:
+                button = r.add_button(page, "移動平均線を追加", lambda: None)
+                menu = QtWidgets.QMenu(button)
+                for key in ind.AVERAGES:
+                    menu.addAction(ind.SPECS[key].label, lambda k=key: self.add_indicator(k))
+                button.setMenu(menu)
+                button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
+            for key in keys:
+                if key in ind.AVERAGES:
+                    continue
+                button = r.add_button(page, ind.SPECS[key].label, lambda k=key: self.toggle_indicator(k))
+                button.setCheckable(True)
+                button.setStyleSheet(PRESSED)
+                button.setToolTip("押すと出て、もう一度押すと消えます。"
+                                  + ("為替には出来高がないので出ません。" if key == "volume" else ""))
+                self.indicator_buttons[key] = button
+        self._show_indicator_buttons()
+        r.add_label(page, "設定")
+        r.add_button(page, "期間・色を変える", self._edit_indicators)
         r.add_button(page, "初期値に戻す", lambda: self.set_indicators(ind.defaults()))
         r.add_button(page, "分析の成績を集計し直す", self.start_stats)
         page = r.add_page("表示")
@@ -407,7 +425,7 @@ class MainWindow(QtWidgets.QMainWindow):
             button.setCheckable(True)
             button.setChecked(key == self.interval)
             button.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
-            button.setStyleSheet("QToolButton:checked { background:#2f6fb0; color:white; font-weight:bold; }")
+            button.setStyleSheet(PRESSED)
             button.clicked.connect(lambda _=False, k=key: self.set_interval(k))
             group.addButton(button)
             periods.addWidget(button)
@@ -658,7 +676,7 @@ class MainWindow(QtWidgets.QMainWindow):
             label.setText(f"{name}：{value}")
 
     def settings_dict(self) -> dict:
-        """練習のファイルと、ほかのパソコンへ引き継ぐ設定 (指標、描画の設定、画面の配置など)。"""
+        """練習のファイルと、ほかのパソコンへ引き継ぐ設定 (インジケータ、描画の設定、画面の配置など)。"""
         def encoded(data: QtCore.QByteArray) -> str:
             return bytes(data.toBase64().data()).decode("ascii")
 
@@ -736,7 +754,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _show_help(self, title: str, body: str) -> None:
         QtWidgets.QMessageBox.information(self, title, body)
 
-    # --- 指標 ---
+    # --- インジケータ ---
 
     def _load_indicators(self) -> List[ind.Indicator]:
         try:
@@ -749,13 +767,30 @@ class MainWindow(QtWidgets.QMainWindow):
         self.chart.set_indicators(items)
         self.indicator_file.write_text(
             json.dumps([i.to_dict() for i in items], ensure_ascii=False, indent=1), encoding="utf-8")
+        self._show_indicator_buttons()
+
+    def _show_indicator_buttons(self) -> None:
+        """出ているインジケータのボタンを、押された状態にする。"""
+        shown = {i.key for i in self.chart.indicators}
+        for key, button in self.indicator_buttons.items():
+            button.setChecked(key in shown)
+
+    def toggle_indicator(self, key: str) -> None:
+        """出ていれば消し、なければ前に消したときの設定で出す。"""
+        items = self.chart.indicators
+        shown = [i for i in items if i.key == key]
+        if shown:
+            self._put_away[key] = shown
+            self.set_indicators([i for i in items if i.key != key])
+        else:
+            self.set_indicators(items + self._put_away.pop(key, [ind.Indicator.new(key)]))
 
     def add_indicator(self, key: str) -> None:
         new = ind.new_average(self.chart.indicators, key) if key in ind.AVERAGES \
             else ind.Indicator.new(key)
         if new is None:
             self.status.setText(f"移動平均線は合計{ind.MAX_AVERAGES}本までです。")
-            QtWidgets.QMessageBox.information(self, "指標", self.status.text())
+            QtWidgets.QMessageBox.information(self, "インジケータ", self.status.text())
             return
         self.set_indicators(self.chart.indicators + [new])
 
