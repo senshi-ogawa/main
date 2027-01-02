@@ -339,6 +339,7 @@ class ChartView(QtWidgets.QWidget):
 
         self.info = QtWidgets.QLabel()
         self.info.setTextFormat(QtCore.Qt.TextFormat.RichText)
+        self.info.setWordWrap(True)          # 文字を大きくしても、窓の幅を押し広げない
         self.splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
         self.splitter.setChildrenCollapsible(False)
         layout = QtWidgets.QVBoxLayout(self)

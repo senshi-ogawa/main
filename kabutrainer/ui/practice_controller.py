@@ -191,6 +191,9 @@ class PracticeController(QtCore.QObject):
         self._open(session, keep_width)
 
     def _open(self, session: Optional[pr.Session], keep_width: bool = False) -> None:
+        documents = getattr(self.window, "documents", None)     # 起動の途中ではまだない
+        if documents and self.session and (session is None or session.id != self.session.id):
+            documents.detach()
         self.session = session
         self.files.set_current(session)
         if session is not None:
@@ -674,8 +677,8 @@ class PracticeController(QtCore.QObject):
             self.warn(str(e))
             return
         self.files.save(self.session)
+        self.refresh()                       # 売買の履歴にもすぐ出す
         self.window.status.setText("予約注文を取り消しました。")
-        self.show_reserves()
 
     def waiting(self) -> List[pr.Reserve]:
         return self.session.waiting() if self.active else []
