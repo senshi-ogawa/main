@@ -205,6 +205,30 @@ class TestFilesScreen(TestWindow):
         save.save.click()
         self.assertEqual(save.result_choice, ui.SAVE)
 
+    def test_switching_symbols_lets_go_of_the_file(self):
+        """開いているファイルは、切り替えた後の状態で上書きされないように手放す。"""
+        self.practise()
+        self.files.save(self.path)
+        asked = []
+        self.files.ask_leave = lambda symbol: "pause"
+        self.files._settle = lambda message: asked.append(message) or not asked[1:]
+        self.win.practice.next_day()                    # 保存していない変更
+        self.pick("7203")
+        self.app.processEvents()
+        self.assertEqual(len(asked), 1)
+        self.assertEqual((self.win.current.symbol, self.files.document), (TOYOTA.symbol, None))
+        self.files.open(self.path)
+        self.assertEqual(self.win.current, JT)
+        self.win.practice.next_day()
+        self.pick("7203")
+        self.app.processEvents()                        # 保存の画面で「キャンセル」
+        self.assertEqual((self.win.current, self.files.document), (JT, self.path))
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        data["view"]["symbol"] = TOYOTA.symbol          # 前の版で、別の銘柄を表示して保存したファイル
+        self.path.write_text(json.dumps(data), encoding="utf-8")
+        self.files.open(self.path)
+        self.assertEqual(self.win.current, JT)
+
     def test_favorites(self):
         win = self.win
         self.pick("2914")

@@ -13,6 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6 import QtCore, QtWidgets
 from PySide6.QtTest import QTest
 
+from kabutrainer import drawings as dr
 from kabutrainer import practice as pr
 from kabutrainer.data.store import Bar, PriceStore, Symbol
 from kabutrainer.ui.main_window import MainWindow
@@ -157,12 +158,60 @@ class TestPracticeScreen(unittest.TestCase):
         self.assertEqual(len(self.win.chart.data), 100)
         row = self.win.model.items.index(OTHER)
         self.assertEqual(self.win.model.index(row, 2).data(), "200.0")  # 100本目の終値
-        self.pick("2914")
+        self.win._show(OTHER)
         self.assertEqual(len(self.win.chart.data), 100)
         self.win.chart.show_period("すべて")
         self.win.practice.next_day()  # 練習中の銘柄に戻って1日進む
         self.assertEqual(self.win.current.symbol, "7203.T")
         self.assertEqual(len(self.win.chart.data), 101)
+
+    def choose_other(self, answer):
+        """練習中に一覧で別の銘柄を選び、尋ねられたら answer と答える。尋ねられた回数を返す。"""
+        asked = []
+        self.win.documents.ask_leave = lambda symbol: asked.append(symbol) or answer
+        self.pick("2914")
+        self.app.processEvents()
+        return len(asked)
+
+    def test_another_symbol_asks_first_and_everything_follows(self):
+        self.start()
+        win, p = self.win, self.win.practice
+        p.add_order(1)
+        p.next_day()
+        session = p.session
+        win.shape_book.set("7203.T", [dr.Shape(dr.HLINE, [(session.current_date, 100.0)])])
+        self.assertEqual(self.choose_other(""), 1)                      # 続ける
+        self.assertEqual((win.current.symbol, p.session), ("7203.T", session))
+        self.assertEqual(win.model.items[win.list.currentIndex().row()].symbol, "7203.T")
+        self.assertEqual(self.choose_other("pause"), 1)                 # 中断
+        self.assertEqual(win.current, OTHER)
+        self.assertIsNone(p.session)
+        self.assertIn(OTHER.name, win.title.text())
+        self.assertNotIn("7203", p.panel.summary.text())
+        self.assertIn("練習を始めると", p.panel.position.text())
+        self.assertEqual(p.panel.history.topLevelItemCount(), 0)
+        self.assertIs(p.outlook_data[0], win.chart.data)                # 見通しと節目は、出ている足から
+        self.assertTrue(win.shape_book.get("7203.T"))                   # 図形は消えない
+        again = next(s for s in p.files.load_all() if s.id == session.id)
+        self.assertFalse(again.ended)
+        p._open(again)                                                  # 取引の一覧から続ける
+        self.assertEqual(win.current.symbol, "7203.T")
+        self.assertEqual(self.choose_other("end"), 1)                   # 終了
+        self.assertEqual((win.current, p.session), (OTHER, None))
+        ended = next(s for s in p.files.load_all() if s.id == session.id)
+        self.assertTrue(ended.ended)
+        p._open(ended)                                                  # 終わった練習なら尋ねずに閉じる
+        self.assertEqual(self.choose_other(""), 0)
+        self.assertEqual((win.current, p.session), (OTHER, None))
+
+    def test_leave_dialog_buttons(self):
+        self.start()
+        for label, answer in (("終了して切り替える", "end"), ("中断して切り替える", "pause"), ("練習を続ける", "")):
+            def press():
+                box = self.app.activeModalWidget()
+                next(b for b in box.buttons() if b.text() == label).click()
+            QtCore.QTimer.singleShot(0, press)
+            self.assertEqual(self.win.documents.ask_leave(OTHER), answer)
 
     def test_keys_trade_and_memo(self):
         self.start()

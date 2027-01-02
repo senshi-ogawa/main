@@ -186,9 +186,8 @@ class TestHourlyScreen(TestPracticeScreen):
         p = self.begin()  # 10時の足まで。高値は13時、安値は11時に付く
         today, before = self.days[100], self.days[99]
         for code in ("7203", "2914"):
-            self.pick(code)
             self.win.use_interval(hr.DAY)
-            self.win._show(self.win.current)
+            self.win._show(next(s for s in self.win.symbols if s.code == code))
             last = self.win.chart.data
             self.assertEqual(last.dates[-1], today.date)
             self.assertEqual((last.high[-1], last.low[-1], last.close[-1], last.volume[-1]),
@@ -217,7 +216,7 @@ class TestHourlyScreen(TestPracticeScreen):
         self.win.set_interval(hr.HOUR)
         self.assertEqual(p.session.interval, hr.DAY)
         self.assertEqual(self.win.chart.data.dates[-1], T.combine(today, dt.time(15)))
-        self.pick("USD/JPY")
+        self.win._show(next(s for s in self.win.symbols if s.code == "USD/JPY"))
         self.assertLessEqual(self.win.chart.data.dates[-1], T.combine(today + dt.timedelta(days=1), dt.time(7)))
         p.next_day()
         self.assertEqual(p.session.current_date, self.days[100].date)
