@@ -243,6 +243,20 @@ class TestWindow(unittest.TestCase):
         self.assertEqual([i.key for i in dialog.items[-2:]], ["bb", "bb"])
         self.assertEqual(dialog.list.currentRow(), len(dialog.items) - 1)
 
+    def test_hint_shows_the_definition_under_the_name(self):
+        from kabutrainer.analysis import definition, definition_html
+        chart, name = self.win.chart, "グランビルの法則 売り①"
+        last = len(chart.data) - 1
+        chart.show_hint([(last - 5, 100), (last, 101)], [], name, definition_html(name))
+        label = chart.hints[-1]
+        self.assertEqual(label.textItem.toPlainText(), f"{name}\n{definition(name)}")
+        self.assertIn("#d00000", label.toHtml())
+        self.win.grab()
+        box = chart.price.getViewBox().sceneBoundingRect()
+        shown = label.mapRectToScene(label.boundingRect())
+        self.assertTrue(box.left() - 1 <= shown.left() and shown.right() <= box.right() + 1)   # 端でも切れない
+        chart.clear_hint()
+
     def test_period_buttons_keep_panes_aligned(self):
         self.win.add_indicator("rsi")
         for name, button in self.win.period_buttons.items():

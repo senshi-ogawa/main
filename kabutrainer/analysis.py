@@ -434,6 +434,31 @@ def _averages(d: ChartData, first: int, last: int, lines: av.Lines) -> List[Find
 
 
 GRANVILLE = "グランビルの法則"
+# 法則そのものの定義。名前に添えて出す
+GRANVILLE_RULES = {
+    "買い①": "平均線が横ばいか上向きに変わり、価格が線を上に抜けたら買い",
+    "買い②": "上向きの平均線を価格がいったん下回り、また上に戻ったら買い",
+    "買い③": "上向きの平均線に価格が近づき、割らずにまた上がったら買い",
+    "買い④": "下向きの平均線から価格が下に大きく離れたら、戻りを見て買い",
+    "売り①": "平均線が横ばいか下向きに変わり、価格が線を下に抜けたら売り",
+    "売り②": "下向きの平均線を価格がいったん上回り、また下に戻ったら売り",
+    "売り③": "下向きの平均線に価格が近づき、超えずにまた下がったら売り",
+    "売り④": "上向きの平均線から価格が上に大きく離れたら、下げを見て売り",
+}
+DEFINITION_COLOR = "#d00000"
+
+
+def definition(name: str) -> str:
+    """手法の名前に添える、かっこ書きの定義。「グランビルの法則 買い②（25日線）」なら買い②の定義。なければ空。"""
+    if not name.startswith(GRANVILLE):
+        return ""
+    return next((f"（{text}）" for rule, text in GRANVILLE_RULES.items() if rule in name), "")
+
+
+def definition_html(name: str) -> str:
+    """definition を赤い太字にしたもの。"""
+    text = definition(name)
+    return f"<span style='color:{DEFINITION_COLOR}; font-weight:bold;'>{text}</span>" if text else ""
 
 
 def _granville(d: ChartData, first: int, last: int, base: av.Average) -> List[Finding]:
@@ -756,6 +781,6 @@ def as_text(result: Result, title: str, dates: Sequence, stats=None) -> str:
              summary(result)]
     for f in result.findings:
         arrow = {UP: "上向き", DOWN: "下向き", FLAT: "中立"}[f.direction]
-        lines.append(f"- [{f.category}] {f.name}（{f.grade} {f.score}%、{arrow}）：{f.reading} 確認点：{f.check}"
+        lines.append(f"- [{f.category}] {f.name}{definition(f.name)}（{f.grade} {f.score}%、{arrow}）：{f.reading} 確認点：{f.check}"
                      + (f" {stats.sentence(f)}" if stats else ""))
     return "\n".join(lines + result.notes + ([stats.note] if stats else []) + [NOTE]) + "\n"
