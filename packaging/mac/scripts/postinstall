@@ -1,0 +1,7 @@
+#!/bin/bash
+# 入れ終わったら、画面を使っている人としてアプリを開く。開けなくても、インストールは成功とする
+user=$(/usr/bin/stat -f %Su /dev/console)
+if [ -n "$user" ] && [ "$user" != root ]; then
+  /bin/launchctl asuser "$(/usr/bin/id -u "$user")" /usr/bin/sudo -u "$user" /usr/bin/open "$2/CAST.app"
+fi
+exit 0

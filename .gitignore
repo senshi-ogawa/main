@@ -8,5 +8,6 @@ __pycache__/
 /build/
 /dist/
 /check/
+/check-mac/
 # 利用者が読み込んだ手法（個人のもの。アプリには入れない）
 techniques*.json
