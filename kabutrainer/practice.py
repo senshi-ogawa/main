@@ -7,9 +7,11 @@
 予約注文（指値・逆指値）は、置いた日より後の足で値段に届くと、その足の中で約定する。
 足を1本進めるたびに、その足の始値・高値・安値だけで判定するので、先の値動きは使わない。
 
-株の買いは代金を現金で受け払いする。株の新規売り（空売り）と為替は差金決済で、建てたときは
-現金が動かず、決済した分の損益だけが現金になる。いずれもレバレッジは1倍まで。
-同じ銘柄の買いと売り建ては、同時に持てる（両建て）。
+株の現物買いは代金を現金で受け払いする。株の信用取引（信用買い・信用売り）と為替は差金決済で、
+建てたときは現金が動かず、決済した分の損益だけが現金になる。
+信用取引は、建玉の代金の委託保証金率（ふつう30%。約3.3倍）の保証金で建てられ、決済するときに
+信用買いは買方金利、信用売りは貸株料を、建てていた日数の分だけ払う。為替のレバレッジは1倍まで。
+同じ銘柄の買いと売り建ては、同時に持てる（両建て）。現物と信用の買いも、別の建玉として同時に持てる。
 """
 from __future__ import annotations
 
@@ -25,7 +27,7 @@ from .data.store import Bar
 from .hourly import DAY, HOUR, NAMES, parse, shown, words
 from .rules import NG, OK, Rulebook, Series, notes_text, violations
 
-FORMAT_VERSION = 3   # 2: 1時間足の練習 (Session.interval)  3: 予約注文 (Session.reserves)
+FORMAT_VERSION = 4   # 2: 1時間足の練習 (Session.interval)  3: 予約注文 (Session.reserves)  4: 信用取引 (credit)
 
 # (代金の上限, 手数料)。上限を超えたら最後の段の金額。2026年10月に確認した参考値
 FEE_PRESETS: Dict[str, List[List[int]]] = {
@@ -45,12 +47,22 @@ class Costs:
     # 為替のスプレッド。円の通貨ペアは「銭」、それ以外は pips
     spreads: Dict[str, float] = field(
         default_factory=lambda: {"USDJPY=X": 0.2, "EURJPY=X": 0.4})
+    # 信用取引。大手ネット証券の制度信用の標準的な値（2027年1月）
+    margin_rate: float = 30.0       # 委託保証金率 (%)。建てるのに要る保証金
+    margin_min: float = 300_000     # 信用で新しく建てるのに要る、最低の保証金 (円)
+    margin_keep: float = 20.0       # 最低の保証金維持率 (%)。下回ると追証
+    buy_interest: float = 2.8       # 信用買いの買方金利 (年 %)
+    short_fee: float = 1.15         # 信用売りの貸株料 (年 %)
 
     def fee(self, amount: float) -> float:
         for limit, fee in self.tiers:
             if amount <= limit:
                 return fee
         return self.tiers[-1][1] if self.tiers else 0
+
+    def carry(self, long: bool, amount: float, days: int) -> float:
+        """信用の建玉を days 日持った金利か貸株料 (円)。amount は建てた代金。"""
+        return amount * (self.buy_interest if long else self.short_fee) / 100 * days / 365
 
     def half_spread(self, symbol: str) -> float:
         step = 0.01 if symbol.endswith("JPY=X") else 0.0001
@@ -82,17 +94,26 @@ class Day:
     rejected: str = ""      # 約定しなかった理由
     mode: str = ""          # open 新規 / close 決済 / 空なら反対の建玉を先に決済して残りを新規
     lots: List[list] = field(default_factory=list)  # 決済する建玉の指定 [建てた日, 数量]
+    credit: bool = False    # 株の信用取引（信用買い・信用売りと、その返済）
 
     @property
     def action(self) -> str:
-        if not self.order:
-            return "何もしない"
-        side = "買い" if self.order > 0 else "売り"
-        if self.mode == "open" and self.order < 0:
-            return "新規売り"
-        if self.mode == "close" and self.order > 0:
+        return order_name(self.order, self.mode, self.credit)
+
+
+def order_name(order: int, mode: str, credit: bool) -> str:
+    """注文の呼び名。買い・売り・信用買い・返済売り・信用売り・買い戻しなど。"""
+    if not order:
+        return "何もしない"
+    if order > 0:
+        if mode == "close":
             return "買い戻し"
-        return side
+        return "信用買い" if credit and mode == "open" else "買い"
+    if mode == "open":
+        return "信用売り" if credit else "新規売り"
+    if credit:
+        return "返済売り"
+    return "売り"
 
 
 @dataclass
@@ -101,29 +122,43 @@ class Account:
     qty: int = 0            # 為替の売り建ては負
     avg: float = 0.0        # 取得価格（円換算前）
     avg_rate: float = 1.0
-    lots: List[list] = field(default_factory=list)  # [建てた日, 数量(売り建ては負), 価格, 換算]
+    # [建てた日, 数量(売り建ては負), 価格, 換算, 信用か]。株の売り建ては、いつも信用の建玉
+    lots: List[list] = field(default_factory=list)
     realized: float = 0.0   # 手数料・税金を引く前の実現損益
     fees: float = 0.0
     tax: float = 0.0
     deposited: float = 0.0
+    interest: float = 0.0   # 払った信用の金利と貸株料
 
-    def side(self, sign: int) -> tuple:
-        """買い (+1) か売り建て (-1) の (数量, 平均の取得価格)。数量は正の数。"""
-        lots = [lot for lot in self.lots if lot[1] * sign > 0]
+    def side(self, sign: int, credit: Optional[bool] = None) -> tuple:
+        """買い (+1) か売り建て (-1) の (数量, 平均の取得価格)。数量は正の数。
+
+        credit を指定すると、現物 (False) か信用 (True) の建玉だけ。
+        """
+        lots = [lot for lot in self.lots if lot[1] * sign > 0
+                and (credit is None or bool(lot[4]) == credit)]
         qty = sum(abs(lot[1]) for lot in lots)
         return qty, (sum(abs(lot[1]) * lot[2] for lot in lots) / qty if qty else 0.0)
 
     def unrealized(self, price: float, rate: float = 1.0, fx: bool = False,
-                   sign: int = 0) -> float:
-        """含み損益。sign を指定すると、買いか売り建ての片方だけ。"""
-        return sum(qty * ((price - cost) * rate if fx else price * rate - cost * cost_rate)
-                   for _date, qty, cost, cost_rate in self.lots if not sign or qty * sign > 0)
+                   sign: int = 0, margin: bool = False) -> float:
+        """含み損益。sign を指定すると、買いか売り建ての片方だけ。margin なら差金決済の建玉だけ。"""
+        return sum(lot[1] * ((price - lot[2]) * rate if fx else price * rate - lot[2] * lot[3])
+                   for lot in self.lots if (not sign or lot[1] * sign > 0)
+                   and (not margin or fx or lot[4] or lot[1] < 0))
 
     def equity(self, price: float, rate: float = 1.0, fx: bool = False) -> float:
         if fx:
             return self.cash + self.unrealized(price, rate, fx)
-        return (self.cash + self.side(1)[0] * price * rate
-                + self.unrealized(price, rate, sign=-1))
+        held = sum(lot[1] for lot in self.lots if lot[1] > 0 and not lot[4])  # 現物の株数
+        return self.cash + held * price * rate + self.unrealized(price, rate, margin=True)
+
+    def margin(self, price: float, rate: float = 1.0) -> "Margin":
+        """株の信用取引の保証金。現物株は保証金に数えず、含み損だけを引く（含み益は足さない）。"""
+        lots = [lot for lot in self.lots if lot[4] or lot[1] < 0]
+        value = sum(abs(lot[1]) * lot[2] * lot[3] for lot in lots)
+        loss = min(0.0, self.unrealized(price, rate, margin=True))
+        return Margin(value, self.cash + loss)
 
 
 LIMIT, STOP = "limit", "stop"
@@ -152,6 +187,7 @@ class Reserve:
     why: str = ""           # 終わった理由
     seq: int = 0            # 同じ足の中で約定した順
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:10])
+    credit: bool = False    # 株の信用取引
 
     @property
     def waiting(self) -> bool:
@@ -160,9 +196,8 @@ class Reserve:
     @property
     def action(self) -> str:
         name = RESERVE_KINDS.get(self.kind, "")
-        if self.order > 0:
-            return f"{name}の買い戻し" if self.mode == "close" else f"{name}買い"
-        return f"{name}売り" if self.mode == "close" else f"{name}の新規売り"
+        what = order_name(self.order, self.mode, self.credit)
+        return f"{name}{what}" if what in ("買い", "売り") else f"{name}の{what}"
 
     def touched(self, bar: Bar) -> Optional[float]:
         """この足で値段に届けば、約定する値段。始値がすでに越えていれば始値。"""
@@ -173,7 +208,23 @@ class Reserve:
 
     def as_day(self) -> "Day":
         return Day(self.placed, self.order, self.memo, self.fill_date, self.fill_price, self.rate,
-                   self.fee, self.rejected, self.mode)
+                   self.fee, self.rejected, self.mode, credit=self.credit)
+
+
+class Margin(NamedTuple):
+    """信用の建玉の代金と、受け入れている保証金 (円)。"""
+
+    value: float
+    deposit: float
+
+    @property
+    def ratio(self) -> Optional[float]:
+        """保証金維持率 (%)。信用の建玉がなければ None。"""
+        return self.deposit / self.value * 100 if self.value else None
+
+    def free(self, rate: float) -> float:
+        """委託保証金率 rate (%) で、新しい注文に使える保証金（信用の余力）。"""
+        return self.deposit - self.value * rate / 100
 
 
 class Shortage(NamedTuple):
@@ -244,6 +295,12 @@ class Session:
                 _apply(a, item, self.fx, costs)
         return a
 
+    def closable(self, a: Account, order: int, credit: bool = False) -> int:
+        """order で決済できる反対側の建玉の数量。株の売りは、現物か信用の買いの片方だけ。"""
+        if order > 0 or self.fx:
+            return a.side(-1 if order > 0 else 1)[0]
+        return a.side(1, credit)[0]
+
     def check_order(self, order: int) -> None:
         """注文を入れる時点で分かる誤り。"""
         if order % self.unit:
@@ -251,8 +308,8 @@ class Session:
 
     def advance(self, bars: Sequence[Bar], order: int, memo: str, costs: Costs,
                 rate: Callable[[dt.date, bool], float] = lambda d, opening: 1.0,
-                lots: Optional[List[list]] = None, mode: str = "") -> Day:
-        """翌日へ進む。lots は決済する建玉の指定で、省略すると古い順。mode は Day.mode。"""
+                lots: Optional[List[list]] = None, mode: str = "", credit: bool = False) -> Day:
+        """翌日へ進む。lots は決済する建玉の指定で、省略すると古い順。mode と credit は Day のもの。"""
         if self.ended:
             raise ValueError("この取引は終了しています。")
         self.check_order(order)
@@ -260,13 +317,13 @@ class Session:
         nxt = next((b for b in bars if b.date > today), None)
         if nxt is None:
             raise ValueError("これより先の株価データがありません。「取引を終了」してください。")
-        day = Day(self.current, order, memo.strip(), mode=mode if order else "")
+        credit = bool(order and not self.fx and (credit or (order < 0 and mode == "open")))  # 株の空売りは信用
+        day = Day(self.current, order, memo.strip(), mode=mode if order else "", credit=credit)
         if order and mode == "close":
-            held = self.account(costs, self.current).side(-1 if order > 0 else 1)[0]
-            if abs(order) > held:
+            if abs(order) > self.closable(self.account(costs, self.current), order, credit):
                 raise ValueError("指定した分の保有が足りません。")
         if order and lots and mode != "open":
-            self._check_lots(order, lots, costs)
+            self._check_lots(order, lots, costs, credit)
             day.lots = [[date, int(qty)] for date, qty in lots if qty]
         if order:
             day.fill_date = nxt.date.isoformat()
@@ -284,7 +341,7 @@ class Session:
     # --- 予約注文 ---
 
     def place(self, order: int, kind: str, price: float, mode: str, costs: Costs,
-              memo: str = "") -> Reserve:
+              memo: str = "", credit: bool = False) -> Reserve:
         """予約注文を置く。次の足から約定を調べる。"""
         if self.ended:
             raise ValueError("この取引は終了しています。")
@@ -295,13 +352,13 @@ class Session:
             raise ValueError("指値か逆指値を選んでください。")
         if not price > 0:
             raise ValueError("値段は0より大きくしてください。")
+        credit = bool(not self.fx and (credit or (order < 0 and mode == "open")))
         if mode == "close":
-            held = self.account(costs, self.current).side(-1 if order > 0 else 1)[0]
-            if abs(order) > held:
+            if abs(order) > self.closable(self.account(costs, self.current), order, credit):
                 raise ValueError("指定した分の保有が足りません。")
         elif mode != "open":
             raise ValueError("新規か決済かを選んでください。")
-        r = Reserve(self.current, order, kind, float(price), mode, memo.strip())
+        r = Reserve(self.current, order, kind, float(price), mode, memo.strip(), credit=credit)
         self.reserves.append(r)
         return r
 
@@ -342,7 +399,7 @@ class Session:
                 continue
             a = self.account(costs, before=(date, 2, seq))
             if r.mode == "close":
-                held = a.side(-1 if r.order > 0 else 1)[0]
+                held = self.closable(a, r.order, r.credit)
                 if not held:
                     r.cancelled, r.why = date, "決済する建玉がなくなりました"
                     continue
@@ -359,7 +416,7 @@ class Session:
         # 決済する建玉がなくなった予約注文は、残しておいても約定しないので終わらせる
         a = self.account(costs, date)
         for r in self.reserves:
-            if r.waiting and r.mode == "close" and not a.side(-1 if r.order > 0 else 1)[0]:
+            if r.waiting and r.mode == "close" and not self.closable(a, r.order, r.credit):
                 r.cancelled, r.why = date, "決済する建玉がなくなりました"
 
     def run(self, bars: Sequence[Bar], costs: Costs, stop: Callable[["Session"], str],
@@ -380,8 +437,9 @@ class Session:
                 return count, reason
         return count, f"{most:,}本進みました"
 
-    def _check_lots(self, order: int, lots: List[list], costs: Costs) -> None:
-        held = {date: qty for date, qty, _price, _rate in self.account(costs, self.current).lots}
+    def _check_lots(self, order: int, lots: List[list], costs: Costs, credit: bool = False) -> None:
+        held = {lot[0]: lot[1] for lot in self.account(costs, self.current).lots
+                if order > 0 or self.fx or bool(lot[4]) == credit}
         for date, qty in lots:
             if qty % self.unit or qty < 0:
                 raise ValueError(f"数量は{self.unit:,}の倍数にしてください。")
@@ -410,28 +468,32 @@ class Session:
         return day
 
     def shortage(self, order: int, mode: str, price: float, rate: float, costs: Costs,
-                 a: Optional[Account] = None) -> Optional[Shortage]:
+                 a: Optional[Account] = None, credit: bool = False) -> Optional[Shortage]:
         """この価格で約定すると資金が足りないなら、その内訳。足りるか、新しく建てる分がなければ None。
 
-        a は約定する直前の口座で、省略すると練習日の口座。
+        a は約定する直前の口座で、省略すると練習日の口座。株の信用取引 (credit と、株の新規売り) は、
+        建てる代金の委託保証金率の分を、信用の余力から出す。現物の買いは、余力の中の現金で買う。
         """
         a = a or self.account(costs, self.current)
-        opposite = a.side(-1 if order > 0 else 1)[0]
-        closing = 0 if mode == "open" else min(abs(order), opposite)
+        credit = not self.fx and (credit or (order < 0 and mode == "open"))
+        closing = 0 if mode == "open" else min(abs(order), self.closable(a, order, credit))
         if abs(order) == closing:
             return None
+        share = 1.0
         if self.fx:
             held = sum(abs(lot[1]) for lot in a.lots) - closing
             free = a.equity(price, rate, True) - held * price * rate
         else:
-            free = a.cash - sum(-qty * cost * cost_rate for _d, qty, cost, cost_rate in a.lots if qty < 0)
+            free = a.margin(price, rate).free(costs.margin_rate)
+            if credit or order < 0:
+                share = costs.margin_rate / 100
 
         def need(qty: int) -> float:
-            return (qty - closing) * price * rate + (0.0 if self.fx else costs.fee(qty * price))
+            return (qty - closing) * price * rate * share + (0.0 if self.fx else costs.fee(qty * price))
 
         if need(abs(order)) <= free:
             return None
-        most = closing + max(0, int(free / (price * rate)))
+        most = closing + max(0, int(free / (price * rate * share)))
         most -= most % self.unit
         while most > closing and need(most) > free:  # 手数料の分
             most -= self.unit
@@ -440,13 +502,20 @@ class Session:
     def _reject_reason(self, day: Day, costs: Costs, a: Optional[Account] = None) -> str:
         a = a or self.account(costs, self.current)
         if not self.fx and day.order < 0 and day.mode != "open":
-            held = a.side(1)[0]
-            return "保有している株数を超えて売れません" if -day.order > held else ""
-        if self.shortage(day.order, day.mode, day.price, day.rate, costs, a) is None:
+            held = self.closable(a, day.order, day.credit)
+            if -day.order <= held:
+                return ""
+            return "返済する信用買いの株数を超えて売れません" if day.credit else "保有している株数を超えて売れません"
+        opening = not self.fx and day.mode == "open" and (day.credit or day.order < 0)
+        if opening and costs.margin_min and a.margin(day.price, day.rate).deposit < costs.margin_min:
+            return f"信用で建てるには、保証金が{costs.margin_min:,.0f}円以上必要です"
+        if self.shortage(day.order, day.mode, day.price, day.rate, costs, a, day.credit) is None:
             return ""
         if self.fx:
             return "資金が足りません（レバレッジは1倍です）"
-        return "資金が足りません（現金の不足）" if day.order > 0 else "資金が足りません（空売りの担保にする現金の不足）"
+        if day.credit or day.order < 0:
+            return f"資金が足りません（信用の保証金の不足。建てる代金の{costs.margin_rate:g}%が必要です）"
+        return "資金が足りません（現金の不足）"
 
     def finish(self, price: float, rate: float = 1.0) -> None:
         self.ended, self.final_price, self.final_rate = self.current, price, rate
@@ -459,6 +528,13 @@ class Session:
 
     def to_dict(self) -> dict:
         out = asdict(self)
+        used = any(d.credit for d in self.days) or any(r.credit for r in self.reserves)
+        for item in out["days"] + out["reserves"]:
+            if not item["credit"]:  # 信用取引を使っていなければ、前の版のアプリでも開けるようにする
+                item.pop("credit")
+        if used:
+            return out
+        out["version"] = 3
         if not self.reserves:  # 予約注文を使っていなければ、前の版のアプリでも開けるようにする
             out.pop("reserves")
             out["version"] = 2
@@ -484,8 +560,10 @@ def _apply(a: Account, day: Day, fx: bool, costs: Costs) -> None:
     left = abs(order)
     closed = False
     # 反対売買は、指定された建玉から (残りは古い順に) 決済する
+    # 株の売りは、現物の売りなら現物の買いを、返済売りなら信用買いを決済する
     opposite = [] if day.mode == "open" else [
-        lot for lot in a.lots if (lot[1] > 0) != (order > 0)]
+        lot for lot in a.lots if (lot[1] > 0) != (order > 0)
+        and (fx or order > 0 or bool(lot[4]) == day.credit)]
     chosen = dict(day.lots)
     picks = [(lot, chosen[lot[0]]) for lot in opposite if lot[0] in chosen]
     for lot, wanted in picks + [(lot, left) for lot in opposite]:
@@ -497,18 +575,23 @@ def _apply(a: Account, day: Day, fx: bool, costs: Costs) -> None:
             gain = sign * qty * (price - lot[2]) * rate
         else:
             gain = sign * qty * (price * rate - lot[2] * lot[3])
-        if fx or sign < 0:  # 差金決済は損益だけ。株の買いは売った代金が戻る
+        if fx or sign < 0 or lot[4]:  # 差金決済は損益だけ。株の現物の買いは売った代金が戻る
             a.cash += gain
         else:
             a.cash += qty * price * rate
+        if lot[4] and not fx:  # 信用の金利と貸株料。建てた日から決済した日まで、両端を数える
+            days = (dt.date.fromisoformat(day.fill_date[:10]) - dt.date.fromisoformat(lot[0][:10])).days + 1
+            charge = costs.carry(sign > 0, qty * lot[2] * lot[3], days)
+            a.cash -= charge
+            a.interest += charge
         a.realized += gain
         lot[1] -= sign * qty
         left -= qty
         closed = True
     a.lots = [lot for lot in a.lots if lot[1]]
     if left and day.mode != "close":
-        a.lots.append([day.fill_date, left if order > 0 else -left, price, rate])
-        if not fx and order > 0:
+        a.lots.append([day.fill_date, left if order > 0 else -left, price, rate, day.credit])
+        if not fx and order > 0 and not day.credit:
             a.cash -= left * price * rate
     a.cash -= day.fee
     a.fees += day.fee
@@ -517,7 +600,7 @@ def _apply(a: Account, day: Day, fx: bool, costs: Costs) -> None:
     a.avg = cost / a.qty if a.qty else 0.0
     a.avg_rate = sum(lot[1] * lot[2] * lot[3] for lot in a.lots) / cost if cost else 1.0
     if costs.tax and closed:  # 取引の中の利益と損失は通算する
-        due = max(0.0, (a.realized - a.fees) * costs.tax_rate / 100)
+        due = max(0.0, (a.realized - a.fees - a.interest) * costs.tax_rate / 100)
         a.cash -= due - a.tax
         a.tax = due
 
@@ -559,10 +642,21 @@ class SessionFiles:
         return next((s for s in self.load_all() if s.id == wanted), None)
 
 
-def holdings_text(a: Account) -> str:
+def lot_name(lot: list, fx: bool = False) -> str:
+    """建玉1つの呼び名。株は現物の買い・信用買い・信用売り。"""
+    if fx:
+        return "買い" if lot[1] > 0 else "売り建て"
+    if lot[1] < 0:
+        return "信用売り"
+    return "信用買い" if lot[4] else "買い"
+
+
+def holdings_text(a: Account, fx: bool = False) -> str:
     parts = []
-    for sign, label in ((1, "買い"), (-1, "売り建て")):
-        qty, avg = a.side(sign)
+    sides = ((1, None, "買い"), (-1, None, "売り建て")) if fx else \
+        ((1, False, "買い"), (1, True, "信用買い"), (-1, None, "信用売り"))
+    for sign, credit, label in sides:
+        qty, avg = a.side(sign, credit)
         if qty:
             parts.append(f"{label} {qty:,}（取得 {avg:,.5g}）")
     return "／".join(parts)
@@ -649,7 +743,7 @@ def export_text(session: Session, bars: Sequence[Bar], costs: Costs,
             text += f" {abs(d.order):,} → {shown(d.fill_date)} に {d.price:,.5g}で約定" if not d.rejected \
                 else f" {abs(d.order):,} → 約定せず（{d.rejected}）"
         if d.lots:
-            text += " ／決済した建玉: " + "、".join(f"{shown(date)}分 {qty:,}" for date, qty in d.lots)
+            text += " ／決済した建玉: " + "、".join(f"{shown(date)}分 {qty:,}" for date, qty, *_ in d.lots)
         if d.memo:
             text += f" ／理由: {d.memo}"
         if d.date in judged:
@@ -663,9 +757,10 @@ def export_text(session: Session, bars: Sequence[Bar], costs: Costs,
     lines += [f"{b.date.isoformat()},{b.open:g},{b.high:g},{b.low:g},{b.close:g},{b.volume}" for b in upto]
     lines += [
         "", "## 結果",
-        "保有: " + (holdings_text(a) + f"（評価価格 {price:,.5g}）" if a.lots else "なし"),
+        "保有: " + (holdings_text(a, session.fx) + f"（評価価格 {price:,.5g}）" if a.lots else "なし"),
         f"実現損益: {a.realized:+,.0f}円 ／ 含み損益: {a.unrealized(price, rate, session.fx):+,.0f}円",
-        f"手数料: {a.fees:,.0f}円 ／ 税金: {a.tax:,.0f}円",
+        f"手数料: {a.fees:,.0f}円 ／ 税金: {a.tax:,.0f}円"
+        + (f" ／ 信用の金利・貸株料: {a.interest:,.0f}円" if a.interest else ""),
         f"最終の損益: {session.profit(price, rate, costs):+,.0f}円",
     ]
     if with_notes and book.notes:

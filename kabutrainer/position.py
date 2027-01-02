@@ -142,12 +142,12 @@ def _advice(s: Session, v: View, price: float, rate: float) -> tuple:
 
 
 def preview(session: Session, order: int, mode: str, lots: Optional[list], price: float, rate: float,
-            costs: Costs) -> View:
+            costs: Costs, credit: bool = False) -> View:
     """入力中の注文が、この価格で約定した場合の状態。元の記録は変えない。"""
     s = copy.deepcopy(session)
     fee = 0.0 if s.fx else costs.fee(abs(order) * price)
     s.days.append(Day(s.current, order, fill_date="9998-01-01", price=price, rate=rate, fee=fee,
-                      mode=mode, lots=[list(x) for x in lots or []]))
+                      mode=mode, lots=[list(x) for x in lots or []], credit=credit and not s.fx))
     return read(s, price, rate, costs)
 
 
