@@ -9,6 +9,7 @@ from typing import List, Optional, Tuple
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from .. import hourly as hr
 from .. import practice as pr
 from .. import practice_file as pf
 from .. import rules as rl
@@ -43,7 +44,7 @@ class StartDialog(QtWidgets.QDialog):
         if resume:
             self._add("resume", ["前回の続き", *resume, "保存していません"])
         for info in files:
-            self._add(info.path, [info.path.stem, info.title, info.day.replace("-", "/"),
+            self._add(info.path, [info.path.stem, info.title, hr.full(info.day) if info.day[:1].isdigit() else info.day,
                                   info.saved_at.replace("-", "/")])
         self.list.itemDoubleClicked.connect(lambda *_: self._open())
         self.list.itemSelectionChanged.connect(lambda: self.open.setEnabled(bool(self.list.selectedItems())))
@@ -210,6 +211,7 @@ class PracticeFiles(QtCore.QObject):
         chart = w.chart
         view: dict = {"symbol": w.current.symbol if w.current else "", "next_amount": p.next_amount,
                       "memo": p.panel.memo.text(),
+                      "interval": w.interval,
                       "pinned": chart.pinned.isoformat() if chart.pinned else "",
                       "order": [p.order_side, p.panel.quantity.value(), p.order_mode, p.order_lots]}
         if chart.data:
@@ -246,7 +248,7 @@ class PracticeFiles(QtCore.QObject):
     def name(self) -> str:
         s, w = self.practice.session, self.window
         title = s.name if s else w.current.name if w.current else "練習"
-        day = s.current if s else dt.date.today().isoformat()
+        day = s.current[:10] if s else dt.date.today().isoformat()
         return pf.suggest_name(title, day, self.document.stem if self.document else "")
 
     def save(self, path: Path) -> None:
@@ -339,12 +341,13 @@ class PracticeFiles(QtCore.QObject):
         drawings = ShapeBook.parse(data["drawings"])
         if session is not None:
             try:
-                bars = w.store.bars(session.symbol, end=session.current_date)
+                bars = p.bars(session)
             except KeyError:
                 bars = []
             if not bars:
-                raise ValueError(f"{session.code} {session.name} の株価データがありません。"
-                                 "「株価データの更新」で取得してから開いてください。")
+                raise ValueError(f"{session.code} {session.name} の{'1時間足' if session.hourly else '株価'}データがありません。"
+                                 "「株価データの更新」で"
+                                 + ("「1時間足も取得する」に印を付けて" if session.hourly else "") + "取得してから開いてください。")
         w.check_settings(data["settings"])
         # ここまでで全部読めたので、入れ替える
         self._backup()
@@ -367,6 +370,8 @@ class PracticeFiles(QtCore.QObject):
     def _restore_view(self, view: dict) -> None:
         p, w = self.practice, self.window
         symbol = next((s for s in w.symbols if s.symbol == view.get("symbol")), None)
+        if view.get("interval") in hr.NAMES and view["interval"] != w.interval:
+            w.set_interval(view["interval"])
         if symbol is not None and symbol != w.current:
             w._show(symbol)
             if symbol in w.model.items:
@@ -377,7 +382,7 @@ class PracticeFiles(QtCore.QObject):
             a, b = view["range"]
             chart.price.setXRange(len(chart.data) - a, len(chart.data) - b, padding=0)
         if chart.data and view.get("pinned"):
-            chart.pinned = dt.date.fromisoformat(view["pinned"])
+            chart.pinned = hr.parse(view["pinned"])
             chart._show_pin()
         if p.active and view.get("order"):
             side, qty, mode, lots = view["order"]
@@ -399,7 +404,7 @@ class PracticeFiles(QtCore.QObject):
         s = self.practice.session
         text = None
         if resume and self.dirty and self.has_work:
-            text = (f"{s.code} {s.name}", s.current.replace("-", "/")) if s else ("描いた図形", "")
+            text = (f"{s.code} {s.name}", hr.full(s.current)) if s else ("描いた図形", "")
         dialog = StartDialog(pf.listing(self.folder, self._recent()), text, self.window)
         dialog.exec()
         return dialog.choice

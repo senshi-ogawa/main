@@ -15,6 +15,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Sequence, Tuple
 
+from .hourly import is_hourly, parse
+
 LINE, ARROW, HLINE, VLINE, CHANNEL, MEASURE = "line", "arrow", "hline", "vline", "channel", "measure"
 RECT, ELLIPSE, PENTAGON, TEXT, ICON = "rect", "ellipse", "pentagon", "text", "icon"
 FIB, FIB_FAN, FIB_ARC, FIB_TIME, GANN = "fib", "fibfan", "fibarc", "fibtime", "gann"
@@ -82,6 +84,12 @@ COLOR = re.compile(r"#[0-9a-fA-F]{6}")
 Spot = Tuple[float, float]
 
 
+def _not_after(when, last) -> bool:
+    if is_hourly(when) and is_hourly(last):
+        return when <= last
+    return (when.date() if is_hourly(when) else when) <= (last.date() if is_hourly(last) else last)
+
+
 @dataclass
 class Shape:
     kind: str
@@ -109,7 +117,7 @@ class Shape:
         d = dict(d)
         if d["kind"] == RECT and "fill" not in d:
             d.update(fill=d["color"], fill_clear=OLD_RECT_CLEAR)
-        points = [(dt.date.fromisoformat(x), float(p)) for x, p in d.pop("points")]
+        points = [(parse(x), float(p)) for x, p in d.pop("points")]
         kind = d.pop("kind")
         if kind not in KINDS or len(points) != count(kind) or not all(math.isfinite(p) for _, p in points):
             raise ValueError("図形の記録を読めません")
@@ -117,11 +125,18 @@ class Shape:
 
     def visible(self, last: dt.date) -> bool:
         """last までしか見えていないときに出してよいか。先の日付を含む図形は未来の手がかりになる。"""
-        return all(d <= last for d, _ in self.points)
+        return all(_not_after(d, last) for d, _ in self.points)
 
     def positions(self, dates: Sequence[dt.date]) -> List[Tuple[int, float]]:
-        """日付を足の番号に直す。その日の足がなければ、次の足にする。"""
-        return [(min(bisect.bisect_left(dates, d), len(dates) - 1), p) for d, p in self.points]
+        """日付を足の番号に直す。その日の足がなければ、次の足にする。日足と1時間足のどちらに描いた図形も出せる。"""
+        hourly = is_hourly(dates[0])
+
+        def key(d):
+            if hourly:
+                return d if is_hourly(d) else dt.datetime.combine(d, dt.time())
+            return d.date() if is_hourly(d) else d
+
+        return [(min(bisect.bisect_left(dates, key(d)), len(dates) - 1), p) for d, p in self.points]
 
 
 def count(kind: str) -> int:
@@ -205,7 +220,8 @@ def sketch(shape: Shape, positions: Sequence[Tuple[float, float]], to_px: Callab
         out.area = pair[0] + pair[1][::-1]
     elif kind == MEASURE:
         out.lines.append([start, end])
-        days = (shape.points[1][0] - shape.points[0][0]).days
+        first, second = (d.date() if is_hourly(d) else d for d, _ in shape.points[:2])
+        days = (second - first).days
         rate = f"（{(p1 - p0) / p0:+.2%}）" if p0 > 0 else ""
         sign = "+" if p1 > p0 else "-" if p1 < p0 else ""
         out.labels.append((x1 + 8, y1 - 8, f"{abs(i1 - i0)}本・{abs(days)}日　{sign}{price(abs(p1 - p0))}{rate}"))

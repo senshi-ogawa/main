@@ -9,6 +9,7 @@ from typing import Optional
 
 from PySide6 import QtCore, QtWidgets
 
+from ..hourly import full, short
 from ..position import price_text
 from .floating_box import FloatingBox
 
@@ -70,8 +71,7 @@ class Holdings(QtWidgets.QScrollArea):
             side, color = ("買い", GAIN) if sign > 0 else ("売り", LOSS)
             amount = round(gain)
             tone = GAIN if amount > 0 else LOSS if amount < 0 else EVEN
-            _year, month, day = date.split("-")
-            when = f"{int(month)}/{int(day)}"
+            when = short(date)
             rows += (
                 f"<tr><td style='padding-top:4px; font-size:{size}px; font-weight:800; color:{color};'>"
                 f"{side} {qty:,}{self.unit}"
@@ -109,7 +109,7 @@ class LotRow(QtWidgets.QFrame):
             "#lot { background:white; border:2px solid #ccc; border-radius:8px; }"
             f"#lot:hover {{ background:{HOVER}; border-color:#1f6fc4; }}")
         text = QtWidgets.QLabel(
-            f"{date.replace('-', '/')}　{price:,.5g}　{qty:,}株<br>今なら {gain:+,.0f}円")
+            f"{full(date)}　{price:,.5g}　{qty:,}株<br>今なら {gain:+,.0f}円")
         text.setStyleSheet("color:black; font-size:13px;")
         text.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.quantity = QtWidgets.QSpinBox()

@@ -5,6 +5,7 @@
 - 取り直した重なり部分の終値が保存済みと食い違ったら（株式分割などで
   過去の株価が調整し直された）、その銘柄だけ全期間を取り直す。
 - 当日分は値が確定していない可能性があるので保存しない。
+- 1時間足も同じ手順で取得する。Yahoo から取れるのは、直近の約3年分 (730営業日) まで。
 
 Yahoo は短時間に大量に問い合わせると一時的に受け付けなくなる（回数制限）。
 そのため1銘柄ずつ間を空けて取得し、制限がかかったら待ってから続ける。
@@ -25,6 +26,7 @@ from .store import Bar, PriceStore
 JST = dt.timezone(dt.timedelta(hours=9))
 
 OVERLAP_DAYS = 14
+HOURLY_DAYS = 725  # 日付を指定して1時間足を取れる範囲。Yahoo の上限は730日
 TOLERANCE = 0.005  # 終値の食い違いをこれ以上で「調整し直された」とみなす (0.5%)
 PAUSE = 0.5        # 銘柄ごとの間隔（秒）
 RETRIES = 3        # 通信エラー時に同じ銘柄を試す回数
@@ -46,8 +48,8 @@ class RateLimited(Exception):
 
 
 class Downloader(Protocol):
-    def download(self, symbol: str, start: Optional[dt.date]) -> pd.DataFrame:
-        """1銘柄の日足を返す。列は open/high/low/close/volume/splits、index は日付。
+    def download(self, symbol: str, start: Optional[dt.date], hourly: bool = False) -> pd.DataFrame:
+        """1銘柄の日足か1時間足を返す。列は open/high/low/close/volume/splits、index は日付か日本時間の時刻。
 
         start が None なら取れるだけ過去から。
         データがなければ NoData、回数制限なら RateLimited、それ以外の失敗は DownloadError。
@@ -55,7 +57,7 @@ class Downloader(Protocol):
         ...
 
 
-def normalize_frame(df: Optional[pd.DataFrame]) -> pd.DataFrame:
+def normalize_frame(df: Optional[pd.DataFrame], hourly: bool = False) -> pd.DataFrame:
     """yfinance の DataFrame を open/high/low/close/volume/splits の形にそろえる。"""
     if df is None or df.empty:
         return pd.DataFrame()
@@ -74,6 +76,11 @@ def normalize_frame(df: Optional[pd.DataFrame]) -> pd.DataFrame:
     df["volume"] = df["volume"].fillna(0)
     df["splits"] = df["splits"].fillna(0)
     idx = pd.DatetimeIndex(df.index)
+    if hourly:
+        idx = idx.tz_convert(JST).tz_localize(None) if idx.tz is not None else idx
+        df.index = idx.floor("h")
+        return df.groupby(level=0).agg({"open": "first", "high": "max", "low": "min", "close": "last",
+                                        "volume": "sum", "splits": "max"})
     if idx.tz is not None:
         idx = idx.tz_localize(None)
     df.index = idx.normalize()
@@ -95,12 +102,12 @@ class YahooDownloader:
             pass
         logging.getLogger("yfinance").setLevel(logging.CRITICAL)
 
-    def download(self, symbol: str, start: Optional[dt.date]) -> pd.DataFrame:
+    def download(self, symbol: str, start: Optional[dt.date], hourly: bool = False) -> pd.DataFrame:
         from yfinance import exceptions as yfe
 
-        kwargs = dict(interval="1d", auto_adjust=False, actions=True, timeout=30)
+        kwargs = dict(interval="60m" if hourly else "1d", auto_adjust=False, actions=True, timeout=30)
         if start is None:
-            kwargs["period"] = "max"
+            kwargs["period"] = "730d" if hourly else "max"
         else:
             kwargs["start"] = start.isoformat()
         try:
@@ -113,17 +120,17 @@ class YahooDownloader:
             if "Too Many Requests" in str(e) or "429" in str(e):
                 raise RateLimited(str(e)) from e
             raise DownloadError(str(e)) from e
-        df = normalize_frame(raw)
+        df = normalize_frame(raw, hourly)
         if df.empty and start is None:
             raise NoData("データがありません")
         return df
 
 
-def frame_to_bars(df: pd.DataFrame, before: dt.date) -> List[Bar]:
+def frame_to_bars(df: pd.DataFrame, before: dt.date, hourly: bool = False) -> List[Bar]:
     bars = []
     for ts, row in df.iterrows():
-        d = ts.date()
-        if d >= before:
+        d = ts.to_pydatetime() if hourly else ts.date()
+        if ts.date() >= before:
             continue
         vol = row["volume"]
         bars.append(Bar(d, float(row["open"]), float(row["high"]), float(row["low"]),
@@ -132,17 +139,18 @@ def frame_to_bars(df: pd.DataFrame, before: dt.date) -> List[Bar]:
 
 
 def needs_full_refetch(stored: Dict[dt.date, float], fresh: pd.DataFrame,
-                       stored_last: dt.date, tolerance: float = TOLERANCE) -> bool:
+                       stored_last: dt.date, tolerance: float = TOLERANCE, hourly: bool = False) -> bool:
     """重なり部分の終値が食い違うか、新しく分割があれば True。
 
     保存済みの最終日は前回の時点で未確定だった可能性があるので比べない。
     """
     if fresh.empty:
         return False
-    if (fresh.loc[fresh.index.date > stored_last, "splits"] > 0).any():
+    newer = fresh.index > stored_last if hourly else fresh.index.date > stored_last
+    if (fresh.loc[newer, "splits"] > 0).any():
         return True
     for ts, row in fresh.iterrows():
-        d = ts.date()
+        d = ts.to_pydatetime() if hourly else ts.date()
         if d >= stored_last or d not in stored:
             continue
         old = stored[d]
@@ -161,6 +169,7 @@ class UpdateResult:
     bars_written: int = 0
     aborted: bool = False
     messages: List[str] = field(default_factory=list)
+    adjusted: List[str] = field(default_factory=list)  # 取り直した銘柄
 
 
 class _Abort(Exception):
@@ -177,10 +186,19 @@ def update_prices(
     progress: Callable[[str], None] = print,
     sleep: Callable[[float], None] = time.sleep,
     counted: Callable[[int, int], None] = lambda done, total: None,
+    hourly: bool = False,
 ) -> UpdateResult:
+    """日足か、hourly なら1時間足を更新する。取得の状態 (fetch_state) は日足のものだけを残す。"""
+    last_of = store.last_hour if hourly else store.last_date
+    write = store.write_hours if hourly else store.write_bars
+
+    def note(sym: str, status: str, message: str = "") -> None:
+        if not hourly:
+            store.set_fetch_state(sym, status, message)
+
     today = today or dt.datetime.now(JST).date()
     result = UpdateResult()
-    last: Dict[str, Optional[dt.date]] = {s: store.last_date(s) for s in symbols}
+    last: Dict[str, Optional[dt.date]] = {s: last_of(s) for s in symbols}
     fresh_syms = [s for s in symbols if last[s] is None]
     known_syms = [s for s in symbols if last[s] is not None]
     refetch: List[str] = []
@@ -199,7 +217,7 @@ def update_prices(
         attempt = 0
         while True:
             try:
-                df = downloader.download(sym, start)
+                df = downloader.download(sym, start, True) if hourly else downloader.download(sym, start)
                 errors_in_a_row = 0
                 return df
             except NoData:
@@ -222,7 +240,7 @@ def update_prices(
                     break
                 sleep(pause * (2 ** attempt) + 1)
         errors_in_a_row += 1
-        store.set_fetch_state(sym, "error", err)
+        note(sym, "error", err)
         result.errors += 1
         result.messages.append(f"取得失敗 ({sym}): {err}")
         if errors_in_a_row >= MAX_ERRORS_IN_A_ROW:
@@ -242,36 +260,44 @@ def update_prices(
         df = fetch(sym, None)
         if df is None:
             return
-        bars = frame_to_bars(df, before=today)
+        bars = frame_to_bars(df, today, hourly)
         if not bars:
-            store.set_fetch_state(sym, "nodata")
+            note(sym, "nodata")
             result.nodata += 1
             return
-        result.bars_written += store.write_bars(sym, bars, replace_all=True)
-        store.set_fetch_state(sym, "ok")
+        result.bars_written += write(sym, bars, replace_all=True)
+        note(sym, "ok")
         if refetched:
             result.refetched += 1
+            result.adjusted.append(sym)
         else:
             result.new += 1
 
     def save_incremental(sym: str) -> None:
         stored_last = last[sym]
         assert stored_last is not None
-        df = fetch(sym, stored_last - dt.timedelta(days=OVERLAP_DAYS))
+        start = stored_last - dt.timedelta(days=OVERLAP_DAYS)
+        if hourly:
+            start = start.date()
+            if start <= today - dt.timedelta(days=HOURLY_DAYS):  # 間が空きすぎて、続きからは取れない
+                refetch.append(sym)
+                return
+        df = fetch(sym, start)
         if df is None:
             return
         if df.empty:
-            store.set_fetch_state(sym, "nodata", "新しいデータなし")
+            note(sym, "nodata", "新しいデータなし")
             return
-        stored = store.closes_since(sym, df.index.min().date())
-        if needs_full_refetch(stored, df, stored_last):
+        stored = {b.date: b.close for b in store.hours(sym, start=df.index.min().to_pydatetime())} if hourly \
+            else store.closes_since(sym, df.index.min().date())
+        if needs_full_refetch(stored, df, stored_last, hourly=hourly):
             refetch.append(sym)
             return
-        bars = [b for b in frame_to_bars(df, before=today) if b.date >= stored_last]
+        bars = [b for b in frame_to_bars(df, today, hourly) if b.date >= stored_last]
         if bars:
-            result.bars_written += store.write_bars(sym, bars)
+            result.bars_written += write(sym, bars)
             result.updated += 1
-        store.set_fetch_state(sym, "ok")
+        note(sym, "ok")
 
     try:
         # 既存の銘柄を先に更新し、続けて新しい銘柄を全期間取得する

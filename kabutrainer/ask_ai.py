@@ -5,6 +5,7 @@ from typing import Optional, Sequence
 
 from . import stall
 from .chart_data import ChartData
+from .hourly import full, words
 from .position import price_text
 from .practice import Costs, Session
 from .rules import Method
@@ -53,15 +54,15 @@ QUESTIONS = {
 def day_name(data: ChartData, i: int, hidden: bool) -> str:
     """i 本目の足の日付。伏せるときは、最後の足から何日前か。"""
     if not hidden:
-        return f"{data.dates[i]:%Y/%m/%d}"
+        return full(data.dates[i])
     back = len(data) - 1 - i
-    return f"{back}日前" if back else "最新"
+    return f"{back}{'本' if data.hourly else '日'}前" if back else "最新"
 
 
 def holdings(session: Session, costs: Costs, price: float, rate: float, hidden: bool) -> str:
     a, unit = session.account(costs), "通貨" if session.fx else "株"
     lines = [f"- {'買い' if qty > 0 else '売り建て'} {abs(qty):,}{unit}（{price_text(session, cost)}"
-             + ("" if hidden else f"、{date}") + "）" for date, qty, cost, _rate in a.lots] or ["- 建玉なし"]
+             + ("" if hidden else f"、{full(date)}") + "）" for date, qty, cost, _rate in a.lots] or ["- 建玉なし"]
     return "\n".join(lines + [f"- 練習を始めてからの全体の損益: {session.profit(price, rate, costs):+,.0f}円"])
 
 
@@ -69,27 +70,27 @@ def write(data: ChartData, name: str, decimals: int, chosen: Sequence[str], extr
           numbers: bool = True, held: str = "", method: Optional[Method] = None) -> str:
     """chosen は QUESTIONS の名前。held は建玉の説明、name は銘柄名。"""
     last = len(data) - 1
-    lines = ["添付したのは、株価の日足チャートの画像です。次の質問に日本語で答えてください。",
+    lines = [f"添付したのは、株価の{'1時間足' if data.hourly else '日足'}チャートの画像です。次の質問に日本語で答えてください。",
              "売買の練習で使う検討材料です。", "", "## 守ってほしいこと", RULES, "", "## 質問"]
-    lines += [QUESTIONS[key][1] + "\n" for key in QUESTIONS if key in chosen]
+    lines += [words(QUESTIONS[key][1], data.hourly) + "\n" for key in QUESTIONS if key in chosen]
     if extra.strip():
         lines += ["【ほかに聞きたいこと】", extra.strip(), ""]
     lines += ["## チャートの説明",
               "- 銘柄: " + ("伏せてあります" if hidden else name),
-              "- 最後の足: " + ("日付は伏せてあります。日付の代わりに「何日前」と書いてあります" if hidden else day_name(data, last, False)),
+              "- 最後の足: " + (f"日付は伏せてあります。日付の代わりに「何{'本' if data.hourly else '日'}前」と書いてあります" if hidden else day_name(data, last, False)),
               f"- 最後の終値: {data.close[-1]:,.{decimals}f}",
-              "- ローソク足は、白い枠が上げた日、黒い塗りつぶしが下げた日です。",
-              "- 赤い▲は買い、青い▼は売りが約定した日です。「損益ゼロ」の点線は、練習の損益がゼロになる株価です。"]
+              "- ローソク足は、白い枠が上げた足、黒い塗りつぶしが下げた足です。",
+              "- 赤い▲は買い、青い▼は売りが約定した足です。「損益ゼロ」の点線は、練習の損益がゼロになる株価です。"]
     now = stall.describe(stall.current(data), decimals)
     if now:
-        lines.append(f"- アプリの判定: {now}")
+        lines.append(f"- アプリの判定: {words(now, data.hourly)}")
     if held:
         lines += ["", "## 今の建玉", held]
     if method is not None:
-        lines += ["", "## 使っている手法の型", method.as_text(), "この型に照らして、今日どう動くのが型どおりかも書いてください。"]
+        lines += ["", "## 使っている手法の型", words(method.as_text(), data.hourly), "この型に照らして、次にどう動くのが型どおりかも書いてください。"]
     if numbers:
         first = max(0, len(data) - BARS)
-        lines += ["", f"## 直近{len(data) - first}日の数字（日付,始値,高値,安値,終値,出来高）"]
+        lines += ["", f"## 直近{len(data) - first}{'本' if data.hourly else '日'}の数字（日付,始値,高値,安値,終値,出来高）"]
         lines += [f"{day_name(data, i, hidden)}," + ",".join(
             f"{getattr(data, key)[i]:.{decimals}f}" for key in ("open", "high", "low", "close")) + f",{data.volume[i]:.0f}"
             for i in range(first, len(data))]

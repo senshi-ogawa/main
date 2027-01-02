@@ -32,6 +32,10 @@ class ChartData:
         return cls([b.date for b in bars], column("open"), column("high"),
                    column("low"), column("close"), column("volume"))
 
+    @property
+    def hourly(self) -> bool:
+        return bool(self.dates) and isinstance(self.dates[0], dt.datetime)
+
     def __len__(self) -> int:
         return len(self.dates)
 
@@ -58,7 +62,9 @@ def value_range(arrays: Sequence[np.ndarray], start: int, stop: int,
 def date_ticks(dates: Sequence[dt.date], start: int, stop: int,
                max_ticks: int) -> List[Tuple[int, str]]:
     """見えている範囲に合う細かさで、日付の目盛り (足の番号, 文字) を返す。"""
-    rules = (
+    hours = ((lambda d: (d.toordinal(), d.hour), lambda d: f"{d.hour}時"),) \
+        if len(dates) and isinstance(dates[0], dt.datetime) else ()
+    rules = hours + (
         (lambda d: d.toordinal(), lambda d: f"{d.month}/{d.day}"),
         (lambda d: d.isocalendar()[:2], lambda d: f"{d.month}/{d.day}"),
         (lambda d: (d.year, d.month), lambda d: f"{d.year}/{d.month}"),
@@ -118,8 +124,13 @@ def period_bars(dates: Sequence[dt.date], name: str) -> int:
     if not dates:
         return 0
     last = dates[-1]
+    hourly = isinstance(last, dt.datetime)
     if name in ("1日", "5日"):
-        return min(int(name[:-1]), len(dates))
+        days = int(name[:-1])
+        if hourly:
+            recent = sorted({d.date() for d in dates[-24 * days - 24:]})[-days:]
+            return sum(d.date() >= recent[0] for d in dates[-24 * days - 24:])
+        return min(days, len(dates))
     if name == "すべて":
         return len(dates)
     if name == "年初来":
@@ -128,4 +139,4 @@ def period_bars(dates: Sequence[dt.date], name: str) -> int:
         months = {"1ヶ月": 1, "3ヶ月": 3, "6ヶ月": 6, "1年": 12, "5年": 60}[name]
         y, m = divmod(last.year * 12 + last.month - 1 - months, 12)
         start = dt.date(y, m + 1, min(last.day, 28)) + dt.timedelta(days=1)
-    return len(dates) - bisect.bisect_left(dates, start)
+    return len(dates) - bisect.bisect_left(dates, dt.datetime.combine(start, dt.time()) if hourly else start)

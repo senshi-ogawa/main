@@ -1,6 +1,7 @@
 """売買の練習。口座の計算と記録。画面 (Qt) には依存しない。
 
 1つの「取引」は1銘柄で、取引開始日から1日ずつ進める。判断した日の翌日の始値で約定する。
+1時間足の練習では、1本ずつ進めて次の足の始値で約定し、日付の代わりに足の始まる時刻を記録する。
 記録は日ごとの判断を持つだけで、現金や保有はそこから毎回計算し直す。
 
 株の買いは代金を現金で受け払いする。株の新規売り（空売り）と為替は差金決済で、建てたときは
@@ -18,9 +19,10 @@ from typing import Callable, Dict, List, NamedTuple, Optional, Sequence
 
 from .chart_data import ChartData
 from .data.store import Bar
+from .hourly import DAY, HOUR, NAMES, parse, shown, words
 from .rules import NG, OK, Rulebook, Series, notes_text, violations
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2   # 2: 1時間足の練習 (Session.interval)
 
 # (代金の上限, 手数料)。上限を超えたら最後の段の金額。2026年10月に確認した参考値
 FEE_PRESETS: Dict[str, List[List[int]]] = {
@@ -144,6 +146,7 @@ class Session:
     final_price: float = 0.0
     final_rate: float = 1.0
     method: str = ""        # 使っている手法の型の id
+    interval: str = DAY     # 何の足で進めるか
     undone: int = 0         # 「1日戻る」を使った回数
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     version: int = FORMAT_VERSION
@@ -153,8 +156,13 @@ class Session:
         return self.kind == "fx"
 
     @property
+    def hourly(self) -> bool:
+        return self.interval == HOUR
+
+    @property
     def current_date(self) -> dt.date:
-        return dt.date.fromisoformat(self.current)
+        """練習日。1時間足の練習では dt.datetime で、その足が終わった時点を指す。"""
+        return parse(self.current)
 
     def deposit(self, amount: float) -> None:
         if amount <= 0:
@@ -227,7 +235,7 @@ class Session:
         if self.ended:
             raise ValueError("この取引は終了しています。")
         if not self.days:
-            raise ValueError("取引開始日より前には戻れません。")
+            raise ValueError("練習を始めたところより前には戻れません。")
         day = self.days.pop()
         self.current = day.date
         for deposit in self.deposits:  # 戻る前に入れたお金は残す
@@ -279,13 +287,17 @@ class Session:
     # --- 保存 ---
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        out = asdict(self)
+        if not self.hourly:  # 日足の練習は、前の版のアプリでも開けるようにする
+            out.pop("interval")
+            out["version"] = 1
+        return out
 
     @classmethod
     def from_dict(cls, data: dict) -> "Session":
         if data.get("version", 0) > FORMAT_VERSION:
             raise ValueError("新しい版のアプリで作られた記録です。アプリを更新してください。")
-        values = dict(data)
+        values = {**data, "version": FORMAT_VERSION}
         values["days"] = [Day(**d) for d in values.get("days", [])]
         if not str(values.get("id", "")).isalnum():  # ファイル名に使うので英数字だけ
             raise ValueError("記録ファイルの形式が違います。")
@@ -404,7 +416,7 @@ def judge(session: Session, bars: Sequence[Bar], costs: Costs, book: Rulebook,
             mode = pending_mode if date == session.current and pending is not None \
                 else modes.get(date, "")
             out[date] = violations(book.rules, series, index[date], order, a.side(1), a.side(-1),
-                                   a.cash, rate(dt.date.fromisoformat(date), False), mode)
+                                   a.cash, rate(parse(date), False), mode)
     return out
 
 
@@ -420,11 +432,13 @@ def export_text(session: Session, bars: Sequence[Bar], costs: Costs,
     lines = [
         "この取引を評価してください。", "",
         f"銘柄: {session.code} {session.name}",
-        f"取引開始日: {session.start}",
-        f"取引終了日: {session.ended or f'（練習中。{session.current} まで）'}",
-        "入金: " + "、".join(f"{d} に {v:,.0f}円" for d, v in session.deposits),
-        "約定は、判断した日の翌日の始値です。",
-        f"「1日戻る」を使った回数: {session.undone}", "",
+        f"取引開始日: {shown(session.start)}",
+        f"取引終了日: {shown(session.ended) if session.ended else f'（練習中。{shown(session.current)} まで）'}",
+        "入金: " + "、".join(f"{shown(d)} に {v:,.0f}円" for d, v in session.deposits),
+        f"使った足: {NAMES[session.interval]}",
+        "約定は、判断した足の次の足の始値です。時刻は足が始まる時刻です。" if session.hourly
+        else "約定は、判断した日の翌日の始値です。",
+        f"「{'1時間戻る' if session.hourly else '1日戻る'}」を使った回数: {session.undone}", "",
     ]
     book = book or Rulebook()
     judged = judge(session, [b for b in bars if b.date.isoformat() <= end], costs, book, rate=rate_of)
@@ -433,26 +447,26 @@ def export_text(session: Session, bars: Sequence[Bar], costs: Costs,
         lines += ["## 自分の取引ルール"]
         if book.text.strip():
             lines += [book.text.strip()]
-        lines += [f"- {t}（条件式）" for t in active] + [""]
+        lines += [f"- {words(t, session.hourly)}（条件式）" for t in active] + [""]
     method = book.find_method(session.method)
     if method:
-        lines += ["## 手法の型", method.as_text(), ""]
-    lines += ["## 日ごとの判断"]
+        lines += ["## 手法の型", words(method.as_text(), session.hourly), ""]
+    lines += ["## 足ごとの判断" if session.hourly else "## 日ごとの判断"]
     for d in session.days:
-        text = f"{d.date} {d.action}"
+        text = f"{shown(d.date)} {d.action}"
         if d.order:
-            text += f" {abs(d.order):,} → {d.fill_date} に {d.price:,.5g}で約定" if not d.rejected \
+            text += f" {abs(d.order):,} → {shown(d.fill_date)} に {d.price:,.5g}で約定" if not d.rejected \
                 else f" {abs(d.order):,} → 約定せず（{d.rejected}）"
         if d.lots:
-            text += " ／決済した建玉: " + "、".join(f"{date}分 {qty:,}" for date, qty in d.lots)
+            text += " ／決済した建玉: " + "、".join(f"{shown(date)}分 {qty:,}" for date, qty in d.lots)
         if d.memo:
             text += f" ／理由: {d.memo}"
         if d.date in judged:
             broken = judged[d.date]
-            text += f" ／{NG}: {'、'.join(broken)}" if broken else f" ／{OK}"
+            text += f" ／{NG}: {words('、'.join(broken), session.hourly)}" if broken else f" ／{OK}"
         lines.append(text)
     lines += ["", "## この期間の値動き（日付,始値,高値,安値,終値,出来高）"]
-    lines += [f"{b.date},{b.open:g},{b.high:g},{b.low:g},{b.close:g},{b.volume}" for b in upto]
+    lines += [f"{b.date.isoformat()},{b.open:g},{b.high:g},{b.low:g},{b.close:g},{b.volume}" for b in upto]
     lines += [
         "", "## 結果",
         "保有: " + (holdings_text(a) + f"（評価価格 {price:,.5g}）" if a.lots else "なし"),

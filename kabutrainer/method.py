@@ -11,6 +11,7 @@ from typing import Callable, Dict, List, NamedTuple, Optional, Sequence
 from . import position as ps
 from .chart_data import ChartData
 from .data.store import Bar
+from .hourly import parse
 from .practice import Costs, Session
 from .rules import STEPS, Method, Series, Signal, condition
 
@@ -59,7 +60,7 @@ def states(session: Session, closes: Dict[str, float], dates: Sequence[str], cos
         if key not in accounts:
             accounts[key] = session.account(costs, date)
         a = accounts[key]
-        price, yen = closes[date], rate(dt.date.fromisoformat(date), False)
+        price, yen = closes[date], rate(parse(date), False)
         profit = a.equity(price, yen, session.fx) - a.deposited
         (long, long_avg), (short, short_avg) = a.side(1), a.side(-1)
         out[date] = State(ps.step_of(long, short, profit, *flags[filled]), long, long_avg, short, short_avg,
