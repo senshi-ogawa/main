@@ -59,6 +59,7 @@ def tries(session: Session, bars: Sequence[Bar], costs: Costs, method: Method,
     found = md.states(session, {b.date.isoformat(): b.close for b in bars}, [d.date for d in days] + [last], costs, rate)
     out: List[Try] = []
     waiting: Dict[str, List[str]] = {}
+    accounts = session.accounts(costs)
     now, base = None, 0.0  # base は、この回が始まる前までの損益
     for day in days:
         state = found[day.date]
@@ -79,7 +80,7 @@ def tries(session: Session, bars: Sequence[Bar], costs: Costs, method: Method,
             now.worst = min(now.worst, state.profit - base)
             now.stopped = now.stopped or md.must_stop(method, state)
         if filled:
-            a = session.account(costs, day.fill_date)
+            a = accounts.at(day.fill_date)
             if not a.lots:
                 total = a.cash - a.deposited
                 now.end, now.profit, base = day.fill_date, total - base, total

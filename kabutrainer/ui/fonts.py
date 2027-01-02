@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import re
+from html import escape
 
 from PySide6 import QtGui, QtWidgets
 
@@ -30,6 +31,11 @@ def style(widget: QtWidgets.QWidget, sheet: str) -> None:
     """文字の大きさを倍率に合わせるスタイルシート。倍率を変えたときにも掛け直す。"""
     widget.setProperty(_BASE, sheet)
     widget.setStyleSheet(sized(sheet))
+
+
+def tip(text: str) -> str:
+    """利用者が書いた文章を、吹き出しにそのまま出す。< や & があっても、書式とみなされないようにする。"""
+    return escape(text).replace("\n", "<br>") if QtGui.Qt.mightBeRichText(text) else text
 
 
 def nearest(value) -> float:

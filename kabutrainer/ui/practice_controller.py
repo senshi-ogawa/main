@@ -921,9 +921,9 @@ class PracticeController(QtCore.QObject):
             if d.date in self.method_days:
                 off = self.method_days[d.date]
                 row.setText(6, "違う" if off else "型どおり")
-                row.setToolTip(6, self.words("\n".join(off)) or "型どおり")
-            row.setToolTip(4, tip)
-            row.setToolTip(5, note)
+                row.setToolTip(6, fonts.tip(self.words("\n".join(off))) or "型どおり")
+            row.setToolTip(4, fonts.tip(tip))
+            row.setToolTip(5, fonts.tip(note))
             p.history.addTopLevelItem(row)
         self.show_reserves()
         self._show_order()
@@ -941,7 +941,7 @@ class PracticeController(QtCore.QObject):
         row = QtWidgets.QTreeWidgetItem(
             [hr.full(r.fill_date or r.cancelled)[2:], r.action if done or r.fill_date else f"{r.action}（終了）",
              f"{abs(r.order):,}", f"{r.fill_price:,.5g}" if done else "", "", note, ""])
-        row.setToolTip(5, note)
+        row.setToolTip(5, fonts.tip(note))
         return row
 
     # --- 確認や入力の画面 ---

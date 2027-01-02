@@ -11,7 +11,8 @@ import sys
 from pathlib import Path
 
 APP_NAME = "KabuTrainer"
-WORKER = "KabuTrainerWorker.exe"  # インストールした Windows 版で、更新や集計を裏で動かすプログラム
+# インストーラーで入れた版で、更新や集計を裏で動かすプログラム
+WORKER = "KabuTrainerWorker.exe" if sys.platform == "win32" else "KabuTrainerWorker"
 
 
 def command(args: list) -> tuple:

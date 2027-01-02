@@ -27,6 +27,7 @@ from ..hourly import full, is_hourly, words
 from ..chart_data import ChartData, date_ticks, format_price, period_bars, value_range
 from .floating_box import FloatingBox
 from .shape_layer import ShapeLayer
+from . import fonts
 
 CANDLE_LINE = "#000000"  # 足の枠とひげ
 RISING_FILL = "#ffffff"  # 陽線は白抜き
@@ -660,7 +661,7 @@ class ChartView(QtWidgets.QWidget):
                 short = text if len(text) <= 20 else text[:19] + "…"
                 item = pg.TextItem(short if self.memo_mode == "全文" else "T", color="#444444",
                                    anchor=(0.5, 2.0))
-                item.setToolTip(text)
+                item.setToolTip(fonts.tip(text))
                 item.setPos(i, float(self.data.high[i]))
                 plot.addItem(item, ignoreBounds=True)
 

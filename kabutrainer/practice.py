@@ -15,11 +15,12 @@
 """
 from __future__ import annotations
 
+import bisect
 import datetime as dt
 import json
 import math
 import uuid
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Callable, Dict, List, NamedTuple, Optional, Sequence
 
@@ -233,6 +234,22 @@ class Reserve:
                    self.fee, self.rejected, self.mode, credit=self.credit)
 
 
+class Accounts:
+    """日付ごとの口座。at で、その日が終わった時点のものを返す（読むだけで、変えない）。"""
+
+    def __init__(self) -> None:
+        self.dates: List[str] = []
+        self.items: List[Account] = []
+
+    def add(self, date: str, account: Account) -> None:
+        self.dates.append(date)
+        self.items.append(account)
+
+    def at(self, date: str) -> Account:
+        n = bisect.bisect_right(self.dates, date)
+        return self.items[n - 1] if n else Account()
+
+
 class Margin(NamedTuple):
     """信用の建玉の代金と、受け入れている保証金 (円)。"""
 
@@ -303,19 +320,36 @@ class Session:
         それより前の出来事だけを数える。
         """
         a = Account()
+        for date, kind, seq, item in self._events():
+            if date > upto or (before is not None and (date, kind, seq) >= before):
+                break
+            self._book(a, kind, item, costs)
+        return a
+
+    def accounts(self, costs: Costs) -> "Accounts":
+        """練習の全部の日の口座。日ごとに account を呼ぶと、長い練習で遅くなるので、1回で作る。"""
+        a, out = Account(), Accounts()
+        events = self._events()
+        for n, (date, kind, _seq, item) in enumerate(events):
+            self._book(a, kind, item, costs)
+            if n + 1 == len(events) or events[n + 1][0] != date:
+                out.add(date, replace(a, lots=[list(lot) for lot in a.lots]))
+        return out
+
+    def _events(self) -> list:
+        """入金と約定を (日付, 順番, 番号, 中身) で、起きた順に。"""
         events = [(d, 0, 0, amount) for d, amount in self.deposits]
         events += [(d.fill_date, 1, 0, d) for d in self.days if d.order and not d.rejected]
         events += [(r.fill_date, 2, r.seq, r.as_day()) for r in self.reserves
                    if r.fill_date and not r.rejected]
-        for date, kind, seq, item in sorted(events, key=lambda e: e[:3]):
-            if date > upto or (before is not None and (date, kind, seq) >= before):
-                break
-            if kind == 0:
-                a.cash += item
-                a.deposited += item
-            else:
-                _apply(a, item, self.fx, costs)
-        return a
+        return sorted(events, key=lambda e: e[:3])
+
+    def _book(self, a: Account, kind: int, item, costs: Costs) -> None:
+        if kind == 0:
+            a.cash += item
+            a.deposited += item
+        else:
+            _apply(a, item, self.fx, costs)
 
     def closable(self, a: Account, order: int, credit: bool = False) -> int:
         """order で決済できる反対側の建玉の数量。株の売りは、現物か信用の買いの片方だけ。"""
@@ -753,10 +787,10 @@ def judge(session: Session, bars: Sequence[Bar], costs: Costs, book: Rulebook,
     modes = {d.date: d.mode for d in session.days}
     if pending is not None:
         orders.append((session.current, pending))
-    out = {}
+    out, accounts = {}, session.accounts(costs)
     for date, order in orders:
         if date in index:
-            a = session.account(costs, date)
+            a = accounts.at(date)
             mode = pending_mode if date == session.current and pending is not None \
                 else modes.get(date, "")
             out[date] = violations(book.rules, series, index[date], order, a.side(1), a.side(-1),

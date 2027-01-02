@@ -1,7 +1,7 @@
 """バグチェックで見つかった不具合が、戻ってこないことを確かめる。"""
 from __future__ import annotations
 
-import json
+import time
 import unittest
 from unittest import mock
 
@@ -142,6 +142,25 @@ class TestScreen(tp.TestPracticeScreen):
         data = ChartData.from_bars(tp.bars([100] * 30))
         for key in ("wma", "sma", "ema", "rsi", "bb_upper", "stoch_k"):   # 前に保存した大きな値でも固まらない
             self.assertEqual(len(rl.Series(data).get(key, 999_999_999)), 30)
+
+    def test_marks_in_a_memo_are_shown_as_written(self):
+        self.start()
+        practice, memo = self.win.practice, "<b>太い</b> & 安い\n次"
+        practice.panel.memo.setText(memo)
+        practice.next_day()
+        row = practice.panel.history.topLevelItem(0)
+        self.assertIn("<b>太い</b>", row.text(5))
+        self.assertIn("&lt;b&gt;太い", row.toolTip(5))             # 吹き出しは書式つきの文章なので、記号に直す
+        self.assertEqual(fonts.tip("25日線 < 75日線"), "25日線 < 75日線")
+
+    def test_long_practice_with_many_orders_stays_quick(self):
+        s, costs = tp.session(cash=10 ** 9), pr.Costs()
+        b = tp.bars([200 + i % 7 for i in range(1500)])
+        for i in range(1400):
+            s.advance(b, (100, 0, -100)[i % 3], "", costs)
+        began = time.perf_counter()
+        ps.read(s, 200, 1.0, costs)
+        self.assertLess(time.perf_counter() - began, 1.0)          # 直す前は数秒かかった
 
     def test_big_letters_do_not_push_the_window_out(self):
         self.start()
