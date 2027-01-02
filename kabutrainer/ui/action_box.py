@@ -27,7 +27,7 @@ RESERVE_CHOICES = (
     ("指値で売る（上がったら売る）", -1, LIMIT, "この値段まで上がったら売る（利益確定など）"),
     ("逆指値で売る（下がったら売る）", -1, STOP, "この値段まで下がったら売る（損切りなど）"),
 )
-COMPACT_SCALE = (9, 1.2, 1.0, 0.8)     # 詰め方ごとの、箱の中の文字の倍率の上限
+COMPACT_SCALE = (9, 1.2, 1.0, 0.75)    # 詰め方ごとの、箱の中の文字の倍率の上限
 GAIN, LOSS, EVEN = "#d6303a", "#1f6fc4", "#555555"  # 前日比と同じく、プラスは赤、マイナスは青
 
 
@@ -582,6 +582,7 @@ class ActionBox(FloatingBox):
             self.title.setVisible(not compact)
             self.layout().setSpacing(3 if compact else 6)
             self.grid.setSpacing(4 if compact else 8)
+            self.more.setSpacing(3 if compact == 3 else 8)
             for button in (self.reserve, self.run, self.cancel, self.finish):
                 button.setMinimumHeight(28 if compact else 34)
             columns = 4 if compact >= 2 else 2
