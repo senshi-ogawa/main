@@ -469,7 +469,7 @@ class PracticeController(QtCore.QObject):
         label.setToolTip(full)
         label.setStyleSheet(f"color: {'#c0392b' if broken else '#2c7a4b'}")
 
-    def advance(self, bars: Optional[list] = None) -> pr.Day:
+    def advance(self, bars: Optional[list] = None, save: bool = True) -> pr.Day:
         """今の入力で次の日 (1時間足なら次の足) へ進む。誤りは ValueError。bars は読み込み済みの全部の足。"""
         if not self.active:
             raise ValueError("練習を始めてください。")
@@ -480,7 +480,8 @@ class PracticeController(QtCore.QObject):
             bars = self.bars(self.session, False)
         day = self.session.advance(bars, self.order_side * qty, self.panel.memo.text(),
                                    self.costs, self.rate, self.order_lots, self.order_mode)
-        self.files.save(self.session)
+        if save:  # 日付ジャンプでは、最後に1回だけ保存する
+            self.files.save(self.session)
         self.order_side, self.order_lots, self.order_mode = 0, None, ""
         self.panel.quantity.setValue(0)
         self.panel.memo.clear()
@@ -649,10 +650,13 @@ class PracticeController(QtCore.QObject):
         bars = self.bars(self.session, False) if self.active else []
         end = hr.end_of_day(date, self.session.fx) if self.hourly else date
         bars = [b for b in bars if self.session.current_date < b.date <= end]
-        while bars:
-            self.advance(bars)
-            bars.pop(0)
-            count += 1
+        try:
+            for _bar in bars:
+                self.advance(bars, save=False)
+                count += 1
+        finally:
+            if count:
+                self.files.save(self.session)
         self.window.current = self.symbol()
         self.window.reload()
         return count
@@ -957,7 +961,11 @@ class PracticeController(QtCore.QObject):
     def import_records(self, path: Path, overwrite) -> int:
         """記録ファイルを読み込む。overwrite(session) が True なら同じ取引を上書きする。"""
         data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("このアプリの記録ファイルではありません。")
         items: List[dict] = data["sessions"] if "sessions" in data else [data]
+        if not isinstance(items, list) or not all(isinstance(d, dict) for d in items):
+            raise ValueError("このアプリの記録ファイルではありません。")
         # 全部読めてから保存する
         sessions = [pr.Session.from_dict({k: v for k, v in d.items() if k != "rulebook"})
                     for d in items]
@@ -979,10 +987,11 @@ class PracticeController(QtCore.QObject):
 
     def import_settings(self, path: Path) -> bool:
         """「すべて書き出し」のファイルから、インジケータ・手数料・画面配置を取り込む。"""
-        data = json.loads(path.read_text(encoding="utf-8")).get("settings")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data = data.get("settings") if isinstance(data, dict) else None
         if not data or not self._confirm("インジケータ・手数料・画面配置の設定も、このファイルの内容に置き換えますか？"):
             return False
-        costs = pr.Costs(**data["costs"])
+        costs = pr.costs_from_dict(data["costs"])
         self.window.apply_settings(data)
         self.costs = costs
         pr.save_costs(self.costs_file, costs)
@@ -997,7 +1006,7 @@ class PracticeController(QtCore.QObject):
             count = self.import_records(Path(path), lambda s: self._confirm(
                 f"{s.code} {hr.full(s.start)} からの取引はすでにあります。上書きしますか？"))
             self.import_settings(Path(path))
-        except (OSError, ValueError, TypeError, KeyError) as e:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             self.warn(f"読み込めませんでした: {e}")
             return
         if self.session is not None:

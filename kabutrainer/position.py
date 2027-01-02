@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-import copy
+import dataclasses
 from dataclasses import dataclass, field
 from typing import List, Optional
 
@@ -144,7 +144,8 @@ def _advice(s: Session, v: View, price: float, rate: float) -> tuple:
 def preview(session: Session, order: int, mode: str, lots: Optional[list], price: float, rate: float,
             costs: Costs) -> View:
     """入力中の注文が、この価格で約定した場合の状態。元の記録は変えない。"""
-    s = copy.deepcopy(session)
+    # 記録は書き換えないので、日ごとの判断の並びだけを新しくする（長い練習で deepcopy は遅い）
+    s = dataclasses.replace(session, days=list(session.days))
     fee = 0.0 if s.fx else costs.fee(abs(order) * price)
     s.days.append(Day(s.current, order, fill_date="9998-01-01", price=price, rate=rate, fee=fee,
                       mode=mode, lots=[list(x) for x in lots or []]))

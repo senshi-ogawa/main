@@ -16,7 +16,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Callable, Dict, List, NamedTuple, Optional, Sequence
 
@@ -57,9 +57,23 @@ class Costs:
         return self.spreads.get(symbol, 0.0) * step / 2
 
 
+def costs_from_dict(data) -> Costs:
+    """保存した手数料の設定。形が違えば ValueError。"""
+    if not isinstance(data, dict):
+        raise ValueError("手数料の設定の形式が違います。")
+    costs = Costs(**data)
+    number = lambda v: type(v) in (int, float)
+    if not isinstance(costs.tiers, list) or not all(
+            isinstance(t, list) and len(t) == 2 and all(map(number, t)) for t in costs.tiers) \
+            or not isinstance(costs.tax, bool) or not number(costs.tax_rate) \
+            or not isinstance(costs.spreads, dict) or not all(map(number, costs.spreads.values())):
+        raise ValueError("手数料の設定の形式が違います。")
+    return costs
+
+
 def load_costs(path: Path) -> Costs:
     try:
-        return Costs(**json.loads(path.read_text(encoding="utf-8")))
+        return costs_from_dict(json.loads(path.read_text(encoding="utf-8")))
     except (OSError, ValueError, TypeError):
         return Costs()
 
@@ -256,8 +270,7 @@ class Session:
         if self.ended:
             raise ValueError("この取引は終了しています。")
         self.check_order(order)
-        today = self.current_date
-        nxt = next((b for b in bars if b.date > today), None)
+        nxt = _next_bar(bars, self.current_date)
         if nxt is None:
             raise ValueError("これより先の株価データがありません。「取引を終了」してください。")
         day = Day(self.current, order, memo.strip(), mode=mode if order else "")
@@ -370,8 +383,7 @@ class Session:
         """
         count = 0
         while count < most:
-            today = self.current_date
-            if next((b for b in bars if b.date > today), None) is None:
+            if _next_bar(bars, self.current_date) is None:
                 return count, "これより先の株価データがありません"
             self.advance(bars, 0, "", costs, rate)
             count += 1
@@ -438,6 +450,8 @@ class Session:
         return Shortage(need(abs(order)), max(0.0, free), max(0, most))
 
     def _reject_reason(self, day: Day, costs: Costs, a: Optional[Account] = None) -> str:
+        if not day.price > 0 or not day.rate > 0:  # 株価データの誤り（0円など）
+            return "この足の値段が0以下なので約定できません"
         a = a or self.account(costs, self.current)
         if not self.fx and day.order < 0 and day.mode != "open":
             held = a.side(1)[0]
@@ -458,7 +472,12 @@ class Session:
     # --- 保存 ---
 
     def to_dict(self) -> dict:
-        out = asdict(self)
+        # 長い練習では asdict が遅いので、日ごとの判断は浅いコピーで書く
+        out = {f.name: getattr(self, f.name) for f in fields(self)
+               if f.name not in ("days", "reserves", "deposits")}
+        out["days"] = [{**vars(d), "lots": [list(x) for x in d.lots]} for d in self.days]
+        out["deposits"] = [list(x) for x in self.deposits]
+        out["reserves"] = [dict(vars(r)) for r in self.reserves]
         if not self.reserves:  # 予約注文を使っていなければ、前の版のアプリでも開けるようにする
             out.pop("reserves")
             out["version"] = 2
@@ -469,6 +488,29 @@ class Session:
 
     @classmethod
     def from_dict(cls, data: dict) -> "Session":
+        """記録を読む。形が違えば ValueError（壊れたファイルでアプリが止まらないように）。"""
+        wrong = ValueError("記録ファイルの形式が違います。")
+        if not isinstance(data, dict):
+            raise wrong
+        for key in ("days", "reserves", "deposits"):
+            items = data.get(key, [])
+            if not isinstance(items, list) or not all(
+                    isinstance(x, list if key == "deposits" else dict) for x in items):
+                raise wrong
+        if not all(len(x) == 2 and isinstance(x[0], str) and _number(x[1]) for x in data.get("deposits", [])):
+            raise wrong
+        if not all(isinstance(data.get(k), str) for k in ("symbol", "code", "name", "kind", "start", "current")) \
+                or not _number(data.get("unit")) or data.get("unit", 0) <= 0:
+            raise wrong
+        for d in data.get("days", []):
+            if not isinstance(d.get("date"), str) or not _number(d.get("order", 0)) \
+                    or not _number(d.get("price", 0)) or not isinstance(d.get("lots", []), list):
+                raise wrong
+        for r in data.get("reserves", []):
+            if not isinstance(r.get("placed"), str) or not _number(r.get("order")) or not _number(r.get("price")):
+                raise wrong
+        if not _number(data.get("version", 0)):
+            raise wrong
         if data.get("version", 0) > FORMAT_VERSION:
             raise ValueError("新しい版のアプリで作られた記録です。アプリを更新してください。")
         values = {**data, "version": FORMAT_VERSION}
@@ -477,6 +519,22 @@ class Session:
         if not str(values.get("id", "")).isalnum():  # ファイル名に使うので英数字だけ
             raise ValueError("記録ファイルの形式が違います。")
         return cls(**values)
+
+
+def _number(value) -> bool:
+    return type(value) in (int, float)
+
+
+def _next_bar(bars: Sequence[Bar], today) -> Optional[Bar]:
+    """today より後の最初の足。bars は日付順。"""
+    lo, hi = 0, len(bars)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if bars[mid].date > today:
+            hi = mid
+        else:
+            lo = mid + 1
+    return bars[lo] if lo < len(bars) else None
 
 
 def _apply(a: Account, day: Day, fx: bool, costs: Costs) -> None:
@@ -507,7 +565,15 @@ def _apply(a: Account, day: Day, fx: bool, costs: Costs) -> None:
         closed = True
     a.lots = [lot for lot in a.lots if lot[1]]
     if left and day.mode != "close":
-        a.lots.append([day.fill_date, left if order > 0 else -left, price, rate])
+        qty = left if order > 0 else -left
+        same = next((lot for lot in a.lots if lot[0] == day.fill_date and (lot[1] > 0) == (qty > 0)), None)
+        if same is None:
+            a.lots.append([day.fill_date, qty, price, rate])
+        else:  # 同じ足で同じ向きに建てた分は1つの建玉にまとめる（建玉は建てた日で選ぶので）
+            total = same[1] + qty
+            cost = same[1] * same[2] + qty * price
+            same[3] = (same[1] * same[2] * same[3] + qty * price * rate) / cost if cost else rate
+            same[1], same[2] = total, cost / total
         if not fx and order > 0:
             a.cash -= left * price * rate
     a.cash -= day.fee
@@ -541,7 +607,7 @@ class SessionFiles:
         for path in sorted(self.folder.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
             try:
                 out.append(Session.from_dict(json.loads(path.read_text(encoding="utf-8"))))
-            except (OSError, ValueError, TypeError):
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 continue
         return out
 
@@ -554,7 +620,7 @@ class SessionFiles:
     def current(self) -> Optional[Session]:
         try:
             wanted = self.current_file.read_text(encoding="utf-8").strip()
-        except OSError:
+        except (OSError, ValueError):
             return None
         return next((s for s in self.load_all() if s.id == wanted), None)
 
