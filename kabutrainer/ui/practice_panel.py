@@ -161,7 +161,8 @@ class PracticePanel(QtWidgets.QWidget):
         inside.setSpacing(2)
         inside.addLayout(row)
         inside.addWidget(around, 1)
-        self.tabs.addTab(self.outlook_page, "今後の見通し")
+        self.tabs.insertTab(0, self.outlook_page, "今後の見通し")   # 主に見るものなので、初めに出す
+        self.tabs.setCurrentIndex(0)
 
     def show_advice(self, on: bool) -> None:
         for b in (self.advice, self.advice2, self.advice3):
