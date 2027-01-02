@@ -55,4 +55,4 @@ jobs:
         with:
           name: KabuTrainer-Setup
           path: dist/KabuTrainer-Setup.exe
-          compression-level: 0
+          archive: false  # ZIP にせず、そのままの1ファイルで受け取れるようにする
