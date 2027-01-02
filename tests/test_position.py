@@ -11,7 +11,7 @@ from test_practice import TestPracticeScreen, bars, session
 from kabutrainer import position as ps
 from kabutrainer import practice as pr
 
-COSTS = pr.Costs()
+COSTS = pr.Costs(short_fee=0)  # 貸株料を入れない、手法の段階だけの計算
 
 
 class TestPosition(unittest.TestCase):

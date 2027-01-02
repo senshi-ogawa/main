@@ -213,7 +213,8 @@ class PracticeFiles(QtCore.QObject):
                       "memo": p.panel.memo.text(),
                       "interval": w.interval,
                       "pinned": chart.pinned.isoformat() if chart.pinned else "",
-                      "order": [p.order_side, p.panel.quantity.value(), p.order_mode, p.order_lots]}
+                      "order": [p.order_side, p.panel.quantity.value(), p.order_mode, p.order_lots,
+                                p.order_credit]}
         if chart.data:
             x0, x1 = chart.price.viewRange()[0]
             view["range"] = [len(chart.data) - x0, len(chart.data) - x1]  # 最新の足からの本数
@@ -385,9 +386,9 @@ class PracticeFiles(QtCore.QObject):
             chart.pinned = hr.parse(view["pinned"])
             chart._show_pin()
         if p.active and view.get("order"):
-            side, qty, mode, lots = view["order"]
+            side, qty, mode, lots, *credit = view["order"]
             if qty:
-                p.set_order(side, qty, mode, lots)
+                p.set_order(side, qty, mode, lots, bool(credit and credit[0]))
             p.panel.memo.setText(view.get("memo", ""))
 
     def try_open(self, path: Path) -> bool:

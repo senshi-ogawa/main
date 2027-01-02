@@ -106,7 +106,11 @@ class TestSessionFile(unittest.TestCase):
         s.place(-100, pr.LIMIT, 120, "close", costs)
         s.advance(b, 0, "", costs)
         from dataclasses import asdict
-        self.assertEqual(s.to_dict(), asdict(s))
+        expected = asdict(s)  # 以前の書き方 (asdict) と同じ中身になる
+        for item in expected["days"] + expected["reserves"]:
+            item.pop("credit")
+        expected["version"] = 3
+        self.assertEqual(s.to_dict(), expected)
         self.assertEqual(pr.Session.from_dict(json.loads(json.dumps(s.to_dict()))), s)
 
 
@@ -138,7 +142,7 @@ class TestSameBarLots(unittest.TestCase):
         s.place(100, pr.LIMIT, 92, "open", costs)   # 2本目の中で 92
         s.advance(b, 100, "", costs)                # 2本目の始値 100
         lots = s.account(costs).lots
-        self.assertEqual(lots, [[b[1].date.isoformat(), 200, 96.0, 1.0]])
+        self.assertEqual(lots, [[b[1].date.isoformat(), 200, 96.0, 1.0, False]])
         s.advance(b, -200, "", costs, lots=[[lots[0][0], 200]], mode="close")
         a = s.account(costs)
         self.assertEqual((a.lots, a.realized), ([], -200.0))
@@ -194,7 +198,7 @@ class TestRandomTrading(unittest.TestCase):
         return out
 
     def test_random_sequences(self):
-        for seed in range(150):
+        for seed in range(300):
             with self.subTest(seed=seed):
                 self.run_one(random.Random(seed))
 
@@ -212,7 +216,8 @@ class TestRandomTrading(unittest.TestCase):
                 if op < 0.5:
                     before = json.dumps(s.to_dict(), sort_keys=True)
                     s.advance(b, rng.choice([0, 0, 1, -1, 2, -2, 5, -5]) * unit, "",
-                              costs, mode=rng.choice(["", "", "open", "close"]))
+                              costs, mode=rng.choice(["", "", "open", "close"]),
+                              credit=not fx and rng.random() < 0.3)
                     if rng.random() < 0.2:  # 1日戻ると、進む前とまったく同じに戻る
                         s.back()
                         after = s.to_dict()
@@ -221,7 +226,8 @@ class TestRandomTrading(unittest.TestCase):
                 elif op < 0.7:
                     ref = next((x for x in b if x.date.isoformat() == s.current), b[-1]).close
                     s.place(rng.choice([1, -1, 3, -3]) * unit, rng.choice([pr.LIMIT, pr.STOP]),
-                            round(ref * (1 + rng.gauss(0, 0.05)), 2), rng.choice(["open", "close"]), costs)
+                            round(ref * (1 + rng.gauss(0, 0.05)), 2), rng.choice(["open", "close"]), costs,
+                            credit=not fx and rng.random() < 0.3)
                 elif op < 0.8 and s.waiting():
                     s.cancel(rng.choice(s.waiting()).id)
                 elif op < 0.85:

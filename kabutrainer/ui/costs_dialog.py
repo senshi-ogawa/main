@@ -1,4 +1,4 @@
-"""手数料・税金・為替のスプレッドの設定。"""
+"""手数料・税金・信用取引・為替のスプレッドの設定。"""
 from __future__ import annotations
 
 from PySide6 import QtWidgets
@@ -10,8 +10,8 @@ from ..practice import FEE_PRESETS, Costs
 class CostsDialog(QtWidgets.QDialog):
     def __init__(self, costs: Costs, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("手数料と税金、FXのスプレッド")
-        self.resize(520, 560)
+        self.setWindowTitle("手数料と税金、信用取引、FXのスプレッド")
+        self.resize(520, 700)
         self.preset = QtWidgets.QComboBox()
         self.preset.addItem("（今の表のまま）")
         self.preset.addItems(list(FEE_PRESETS))
@@ -31,6 +31,21 @@ class CostsDialog(QtWidgets.QDialog):
         form.addRow(self.table)
         form.addRow(self.tax)
         form.addRow("税率", self.tax_rate)
+        form.addRow(QtWidgets.QLabel("株の信用取引（大手ネット証券の制度信用の標準的な値）"))
+        self.margin = {}
+        for key, label, suffix, top, decimals in (
+                ("margin_rate", "委託保証金率", " %", 100, 1), ("margin_min", "最低の保証金", " 円", 100_000_000, 0),
+                ("margin_keep", "最低の保証金維持率（下回ると追証）", " %", 100, 1),
+                ("buy_interest", "信用買いの買方金利（年）", " %", 30, 2),
+                ("short_fee", "信用売りの貸株料（年）", " %", 30, 2)):
+            box = QtWidgets.QDoubleSpinBox()
+            box.setDecimals(decimals)
+            box.setRange(1 if key == "margin_rate" else 0, top)
+            box.setSuffix(suffix)
+            box.setGroupSeparatorShown(True)
+            box.setValue(getattr(costs, key))
+            form.addRow(label, box)
+            self.margin[key] = box
         self.spreads = {}
         for symbol, code, _name in universe.FX_PAIRS:
             box = QtWidgets.QDoubleSpinBox()
@@ -71,5 +86,6 @@ class CostsDialog(QtWidgets.QDialog):
                 self, "手数料", "1行に「代金の上限,手数料」の形で、数字を入れてください。")
             return
         self.result_costs = Costs(tiers, self.tax.isChecked(), self.tax_rate.value(),
-                                  {s: b.value() for s, b in self.spreads.items() if b.value()})
+                                  {s: b.value() for s, b in self.spreads.items() if b.value()},
+                                  **{k: b.value() for k, b in self.margin.items()})
         self.accept()

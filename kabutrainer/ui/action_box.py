@@ -1,6 +1,6 @@
 """練習中にチャートの上に出る、大きな操作ボタンの箱。一番上に全体の損益と含み損益、一番下に保有中の建玉を出す。
 
-「買う」「売る」を押すと、箱の下の方に続きの選択肢や株数の欄が出る。
+「買う」「売る」を押すと、箱の下の方に続きの選択肢や株数の欄が出る。株は、現物か信用取引かも選ぶ。
 選んだ内容は注文になり、「1日進める」で次の日の始値で約定する。
 「予約注文」では指値・逆指値を置き、「条件で進める」では、決めたことが起きるまで進める。
 """
@@ -69,7 +69,10 @@ class Holdings(QtWidgets.QScrollArea):
         self.unit = "株"
 
     def show_lots(self, lots: list, unit: str, reserves: Optional[list] = None) -> None:
-        """lots は (買い +1 / 売り建て -1, 建てた日, 数量, 価格の文字, 今の損益)。reserves は予約注文の説明の文字。"""
+        """lots は (買い +1 / 売り建て -1, 建てた日, 数量, 価格の文字, 今の損益, 呼び名)。
+
+        reserves は予約注文の説明の文字。
+        """
         self.lots, self.unit, self.reserves = lots, unit, list(reserves or [])
 
     def _html(self, size: int, single: bool, more: bool = False) -> str:
@@ -77,8 +80,8 @@ class Holdings(QtWidgets.QScrollArea):
         head = f"<div style='font-size:14px; font-weight:bold; color:#333;'>保有中の建玉" \
                f"{f'：{len(self.lots)}件' if self.lots else '：なし'}{'（上下に動かせます）' if more else ''}</div>"
         rows = ""
-        for sign, date, qty, price, gain in self.lots:
-            side, color = ("買い", GAIN) if sign > 0 else ("売り", LOSS)
+        for sign, date, qty, price, gain, name in self.lots:
+            side, color = (name, GAIN if sign > 0 else LOSS)
             amount = round(gain)
             tone = GAIN if amount > 0 else LOSS if amount < 0 else EVEN
             when = short(date)
@@ -91,7 +94,7 @@ class Holdings(QtWidgets.QScrollArea):
                 f"{f'{amount:+,}' if amount else '0'}円</td></tr>")
             rows += "" if single else (
                 f"<tr><td colspan='2' style='font-size:{small}px; color:#333;'>"
-                f"{when} に {price} で{'買い' if sign > 0 else '売り建て'}</td></tr>")
+                f"{when} に {price} で{name}</td></tr>")
         waiting = ""
         if self.reserves:
             waiting = (f"<div style='margin-top:6px; font-size:14px; font-weight:bold; color:#333;'>"
@@ -117,7 +120,7 @@ class LotRow(QtWidgets.QFrame):
 
     clicked = QtCore.Signal()
 
-    def __init__(self, date: str, qty: int, price: float, gain: float, unit: int) -> None:
+    def __init__(self, date: str, qty: int, price: float, gain: float, unit: int, name: str = "") -> None:
         super().__init__()
         self.setObjectName("lot")
         self.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
@@ -125,7 +128,7 @@ class LotRow(QtWidgets.QFrame):
             "#lot { background:white; border:2px solid #ccc; border-radius:8px; }"
             f"#lot:hover {{ background:{HOVER}; border-color:#1f6fc4; }}")
         text = QtWidgets.QLabel(
-            f"{full(date)}　{price:,.5g}　{qty:,}株<br>今なら {gain:+,.0f}円")
+            f"{full(date)}　{price:,.5g}　{qty:,}株{f'（{name}）' if name else ''}<br>今なら {gain:+,.0f}円")
         text.setStyleSheet("color:black; font-size:13px;")
         text.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.quantity = QtWidgets.QSpinBox()
@@ -235,9 +238,13 @@ class ActionBox(FloatingBox):
         practice, lots = self.practice, []
         if practice.session is not None:
             now = practice.latest_price()
-            for sign in (1, -1):
-                lots += [(sign, date, qty, price_text(practice.session, cost), practice.lot_gain(sign, qty, cost, rate, now))
-                         for date, qty, cost, rate in practice.holdings(sign)]
+            fx = practice.session.fx
+            sides = ((1, None, "買い"), (-1, None, "売り")) if fx else \
+                ((1, False, "現物買い"), (1, True, "信用買い"), (-1, None, "信用売り"))
+            for sign, credit, name in sides:
+                lots += [(sign, date, qty, price_text(practice.session, cost),
+                          practice.lot_gain(sign, qty, cost, rate, now), name)
+                         for date, qty, cost, rate in practice.holdings(sign, credit)]
         reserves = [practice.reserve_label(r) for r in practice.waiting()]
         self.held.show_lots(lots, "通貨" if practice.session is not None and practice.session.fx else "株", reserves)
         self.fit()
@@ -248,16 +255,28 @@ class ActionBox(FloatingBox):
         """page は buy / sell / 空（閉じる）。"""
         self._clear()
         self.page = page
-        if page == "buy":
+        fx = self.practice.session is not None and self.practice.session.fx
+        if page == "buy" and fx:
             if self.practice.holdings(-1):
                 self._choice("new", "新規に買う", lambda: self._ask(1, "open", "買う"))
                 self._choice("cover", "売り建てを買い戻す", lambda: self._lots(-1))
             else:
                 self._ask(1, "open", "買う")
-        elif page == "sell":
+        elif page == "buy":
+            self._choice("new", "現物で買う", lambda: self._ask(1, "open", "買う"))
+            self._choice("credit", "信用で買う（信用買い）", lambda: self._ask(1, "open", "信用で買う", True))
+            if self.practice.holdings(-1):
+                self._choice("cover", "信用売りを買い戻す", lambda: self._lots(-1))
+        elif page == "sell" and fx:
             self._choice("new", "新規に売る", lambda: self._ask(-1, "open", "新規に売る"))
-            self._choice("held", "保有中の株を売る", lambda: self._lots(1)).setEnabled(
+            self._choice("held", "保有中の買いを売る", lambda: self._lots(1)).setEnabled(
                 bool(self.practice.holdings(1)))
+        elif page == "sell":
+            self._choice("held", "保有中の現物株を売る", lambda: self._lots(1, False)).setEnabled(
+                bool(self.practice.holdings(1, False)))
+            if self.practice.holdings(1, True):
+                self._choice("repay", "信用買いを返済売りする", lambda: self._lots(1, True))
+            self._choice("new", "信用で新規に売る（信用売り）", lambda: self._ask(-1, "open", "信用で売る", True))
         elif page == "reserve":
             self._reserve_form()
         self.fit()
@@ -278,7 +297,7 @@ class ActionBox(FloatingBox):
         self.choices[name] = button
         return button
 
-    def _ask(self, side: int, mode: str, label: str) -> None:
+    def _ask(self, side: int, mode: str, label: str, credit: bool = False) -> None:
         """株数を入力する欄。"""
         self._clear()
         unit = self.practice.session.unit
@@ -297,9 +316,9 @@ class ActionBox(FloatingBox):
         layout.addWidget(text)
         layout.addWidget(self.quantity, 1)
         self.area.addWidget(row)
-        self._choice("ok", f"この数で{label}", lambda: self._confirm(side, mode))
+        self._choice("ok", f"この数で{label}", lambda: self._confirm(side, mode, credit))
         self.fit()
-        self.asking = (side, mode)
+        self.asking = (side, mode, credit)
         self.quantity.valueChanged.connect(lambda _: self.recheck())
         self.recheck()
         self.quantity.setFocus()
@@ -310,9 +329,9 @@ class ActionBox(FloatingBox):
         if self.quantity is not None:
             self._check(*self.asking)
 
-    def _check(self, side: int, mode: str) -> bool:
+    def _check(self, side: int, mode: str, credit: bool = False) -> bool:
         """資金が足りなければ、株数の欄のそばに出して、決定できないようにする。"""
-        text = self.practice.check_funds(side, self.quantity.value(), mode)
+        text = self.practice.check_funds(side, self.quantity.value(), mode, credit)
         self.choices["ok"].setEnabled(not text)
         self.quantity.setStyleSheet("background:#ffe3e3; color:#d6303a; font-weight:bold;" if text else "")
         if text:
@@ -325,19 +344,19 @@ class ActionBox(FloatingBox):
         super().moveEvent(ev)
         self.practice.balloon.follow()
 
-    def _confirm(self, side: int, mode: str) -> None:
+    def _confirm(self, side: int, mode: str, credit: bool = False) -> None:
         self.quantity.interpretText()
-        if not self._check(side, mode):
+        if not self._check(side, mode, credit):
             return
         try:
-            self.practice.set_order(side, self.quantity.value(), mode)
+            self.practice.set_order(side, self.quantity.value(), mode, credit=credit)
         except ValueError as e:
             self.practice.warn(str(e))
             return
         self._done()
 
-    def _lots(self, sign: int) -> None:
-        """保有の一覧。重ねて選び、クリックで注文にする。"""
+    def _lots(self, sign: int, credit: Optional[bool] = None) -> None:
+        """保有の一覧。重ねて選び、クリックで注文にする。credit は株の買いの、現物 (False) か信用 (True)。"""
         self._clear()
         practice = self.practice
         inner = QtWidgets.QWidget()
@@ -345,12 +364,13 @@ class ActionBox(FloatingBox):
         column = QtWidgets.QVBoxLayout(inner)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(4)
-        verb = "売る" if sign > 0 else "買い戻す"
+        verb = "買い戻す" if sign < 0 else "返済売りする" if credit else "売る"
         now = practice.latest_price()
-        for date, qty, cost, cost_rate in practice.holdings(sign):
+        name = "" if practice.session.fx else "信用売り" if sign < 0 else "信用買い" if credit else "現物"
+        for date, qty, cost, cost_rate in practice.holdings(sign, credit):
             gain = practice.lot_gain(sign, qty, cost, cost_rate, now)
-            row = LotRow(date, qty, cost, gain, practice.session.unit)
-            row.clicked.connect(lambda s=sign, d=date, r=row: self._pick(s, d, r))
+            row = LotRow(date, qty, cost, gain, practice.session.unit, name)
+            row.clicked.connect(lambda s=sign, d=date, r=row: self._pick(s, d, r, bool(credit)))
             column.addWidget(row)
             self.rows.append(row)
         scroll = QtWidgets.QScrollArea()
@@ -362,7 +382,7 @@ class ActionBox(FloatingBox):
         hint.setStyleSheet("color:#555; font-size:12px;")
         self.area.addWidget(hint)
         self.area.addWidget(scroll)
-        self._choice("all", f"全部{verb}", lambda: self._all(sign), 36)
+        self._choice("all", f"全部{verb}", lambda: self._all(sign, bool(credit)), 36)
         self.fit()
 
     # --- 予約注文 ---
@@ -432,22 +452,37 @@ class ActionBox(FloatingBox):
         unit = "通貨" if practice.session.fx else "株"
         self.mode.blockSignals(True)
         self.mode.clear()
-        held = sum(lot[1] for lot in practice.holdings(-side))  # 決済できる反対側の建玉
-        if side > 0:
-            self.mode.addItem("新規に買う", "open")
+        if practice.session.fx:
+            held = sum(lot[1] for lot in practice.holdings(-side))  # 決済できる反対側の建玉
+            if side > 0:
+                self.mode.addItem("新規に買う", ("open", False))
+                if held:
+                    self.mode.addItem(f"売り建てを買い戻す（{held:,}{unit}）", ("close", False))
+            else:
+                if held:
+                    self.mode.addItem(f"保有を売る（{held:,}{unit}）", ("close", False))
+                self.mode.addItem("新規に売る", ("open", False))
+        elif side > 0:
+            self.mode.addItem("現物で買う", ("open", False))
+            self.mode.addItem("信用で買う（信用買い）", ("open", True))
+            held = sum(lot[1] for lot in practice.holdings(-1))
             if held:
-                self.mode.addItem(f"売り建てを買い戻す（{held:,}{unit}）", "close")
+                self.mode.addItem(f"信用売りを買い戻す（{held:,}{unit}）", ("close", False))
         else:
-            if held:
-                self.mode.addItem(f"保有を売る（{held:,}{unit}）", "close")
-            self.mode.addItem("新規に売る（空売り）" if not practice.session.fx else "新規に売る", "open")
+            for credit, name in ((False, "現物株を売る"), (True, "信用買いを返済売りする")):
+                held = sum(lot[1] for lot in practice.holdings(1, credit))
+                if held:
+                    self.mode.addItem(f"{name}（{held:,}{unit}）", ("close", credit))
+            self.mode.addItem("信用で新規に売る（信用売り）", ("open", True))
         self.mode.blockSignals(False)
         self._mode_changed()
 
     def _mode_changed(self) -> None:
         side, _kind = self.kind.currentData()
-        if self.mode.currentData() == "close":
-            self.amount.setValue(sum(lot[1] for lot in self.practice.holdings(-side)))
+        mode, credit = self.mode.currentData()
+        if mode == "close":
+            held = self.practice.holdings(-side, credit if side < 0 else None)
+            self.amount.setValue(sum(lot[1] for lot in held))
         elif not self.amount.value():
             self.amount.setValue(self.practice.session.unit)
 
@@ -455,9 +490,9 @@ class ActionBox(FloatingBox):
         self.amount.interpretText()
         self.price.interpretText()
         side, kind = self.kind.currentData()
+        mode, credit = self.mode.currentData()
         try:
-            self.practice.place_reserve(side, kind, self.price.value(), self.amount.value(),
-                                        self.mode.currentData())
+            self.practice.place_reserve(side, kind, self.price.value(), self.amount.value(), mode, credit)
         except ValueError as e:
             self.practice.warn(str(e))
             return
@@ -467,17 +502,17 @@ class ActionBox(FloatingBox):
         self.practice.cancel_reserve(reserve_id)
         self.open("reserve")
 
-    def _pick(self, sign: int, date: str, row: LotRow) -> None:
+    def _pick(self, sign: int, date: str, row: LotRow, credit: bool = False) -> None:
         row.quantity.interpretText()
         try:
-            self.practice.close_lot(sign, date, row.quantity.value())
+            self.practice.close_lot(sign, date, row.quantity.value(), credit)
         except ValueError as e:
             self.practice.warn(str(e))
             return
         self._done()
 
-    def _all(self, sign: int) -> None:
-        self.practice.close_all(sign)
+    def _all(self, sign: int, credit: bool = False) -> None:
+        self.practice.close_all(sign, credit)
         self._done()
 
     def _done(self) -> None:

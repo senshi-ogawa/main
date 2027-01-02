@@ -226,7 +226,7 @@ class TestReserveScreen(TestPracticeScreen):
         self.key(QtCore.Qt.Key.Key_Right)
         box.open("reserve")
         box.kind.setCurrentIndex(3)  # 逆指値で売る
-        self.assertEqual(box.mode.currentData(), "close")
+        self.assertEqual(box.mode.currentData(), ("close", False))
         self.assertEqual(box.amount.value(), 300)
 
 

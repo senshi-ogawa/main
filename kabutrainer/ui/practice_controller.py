@@ -58,6 +58,7 @@ class PracticeController(QtCore.QObject):
         self.memo_mode = "全文"
         self.order_lots: Optional[list] = None  # 決済する建玉の指定。None は古い順
         self.order_mode = ""  # open 新規 / close 決済 / 空はキー操作
+        self.order_credit = False  # 株の信用取引（信用買い・信用売り・返済売り）
         self.next_amount: Optional[int] = None  # 次に始める練習の資金
         p = self.panel = PracticePanel()
         self.library = tq.Library(window.db.parent / "techniques.json")
@@ -189,42 +190,50 @@ class PracticeController(QtCore.QObject):
         if not self.active:
             return
         self.order_lots = None
-        if side != self.order_side or self.order_mode:
-            self.order_mode = ""
+        if side != self.order_side or self.order_mode or self.order_credit:
+            self.order_mode, self.order_credit = "", False
             self.panel.quantity.setValue(0)
             self.order_side = side
         self.panel.quantity.setValue(self.panel.quantity.value() + self.session.unit)
         self._show_order()
 
-    def set_order(self, side: int, qty: int, mode: str, lots: Optional[list] = None) -> None:
-        """操作の箱からの注文。次の日へ進むと約定する。"""
+    def set_order(self, side: int, qty: int, mode: str, lots: Optional[list] = None,
+                  credit: bool = False) -> None:
+        """操作の箱からの注文。次の日へ進むと約定する。credit は株の信用取引。"""
         if not self.active:
             return
         self.session.check_order(qty)
         self.order_side, self.order_mode, self.order_lots = side, mode, None
+        self.order_credit = bool(credit and not self.session.fx)
         self.panel.quantity.setValue(qty)
         self.order_lots = lots
         self._show_order()
 
-    def holdings(self, sign: int) -> list:
-        """買い (+1) か売り建て (-1) の建玉 [建てた日, 数量, 価格, 換算]。数量は正の数。"""
+    def holdings(self, sign: int, credit: Optional[bool] = None) -> list:
+        """買い (+1) か売り建て (-1) の建玉 [建てた日, 数量, 価格, 換算]。数量は正の数。
+
+        credit を指定すると、株の現物 (False) か信用 (True) の建玉だけ。株の売り建ては、いつも信用。
+        """
         if self.session is None:
             return []
-        return [[d, abs(q), p, r] for d, q, p, r in self.session.account(self.costs).lots
-                if q * sign > 0]
+        return [[lot[0], abs(lot[1]), lot[2], lot[3]] for lot in self.session.account(self.costs).lots
+                if lot[1] * sign > 0 and (credit is None or self.session.fx or lot[1] < 0
+                                          or bool(lot[4]) == credit)]
 
-    def close_lot(self, sign: int, date: str, qty: int) -> None:
+    def close_lot(self, sign: int, date: str, qty: int, credit: bool = False) -> None:
         """sign 側の建玉を1つ選んで決済する。ほかの建玉を選ぶと、注文に足される。"""
         side = -sign
-        picks = dict(self.order_lots or []) \
-            if self.order_side == side and self.order_mode == "close" else {}
+        credit = credit and sign > 0
+        picks = dict(self.order_lots or []) if self.order_side == side and self.order_mode == "close" \
+            and self.order_credit == credit else {}
         picks[date] = qty
-        self.set_order(side, sum(picks.values()), "close", [list(x) for x in picks.items()])
+        self.set_order(side, sum(picks.values()), "close", [list(x) for x in picks.items()], credit)
 
-    def close_all(self, sign: int) -> None:
-        lots = self.holdings(sign)
+    def close_all(self, sign: int, credit: bool = False) -> None:
+        credit = credit and sign > 0
+        lots = self.holdings(sign, credit if sign > 0 else None)
         if lots:
-            self.set_order(-sign, sum(l[1] for l in lots), "close", [[l[0], l[1]] for l in lots])
+            self.set_order(-sign, sum(l[1] for l in lots), "close", [[l[0], l[1]] for l in lots], credit)
 
     def lot_gain(self, sign: int, qty: int, cost: float, cost_rate: float, now: tuple) -> float:
         """建玉1つの損益 (円)。now は latest_price の値。"""
@@ -242,7 +251,7 @@ class PracticeController(QtCore.QObject):
         self._show_order()
 
     def clear_order(self) -> None:
-        self.order_side, self.order_lots, self.order_mode = 0, None, ""
+        self.order_side, self.order_lots, self.order_mode, self.order_credit = 0, None, "", False
         self.panel.quantity.setValue(0)
         self._show_order()
 
@@ -253,7 +262,7 @@ class PracticeController(QtCore.QObject):
 
     # --- 資金不足の知らせ ---
 
-    def _funds_text(self, side: int, lack: pr.Shortage, basis: str) -> str:
+    def _funds_text(self, side: int, lack: pr.Shortage, basis: str, credit: bool = False) -> str:
         s = self.session
         unit = "通貨" if s.fx else "株"
         verb = "買える" if side > 0 else "売れる"
@@ -262,28 +271,41 @@ class PracticeController(QtCore.QObject):
             lines.append(f"今の資金で{verb}のは、<b>最大 {lack.most:,}{unit}</b>です。")
         else:
             lines.append(f"一番少ない {s.unit:,}{unit} にも足りません。")
-        if side < 0 and not s.fx:
-            lines.append("空売りには、売る金額と同じだけの現金が担保に必要です。")
+        if not s.fx and (side < 0 or credit):
+            lines.append(f"信用取引は、建てる代金の{self.costs.margin_rate:g}%の保証金で建てられます。"
+                         "現物株は保証金に数えず、信用の建玉の含み損は保証金から引きます。")
         lines.append("資金は、チャートの右クリックの「架空資金の入金」で足せます。")
         return "<br>".join(lines)
 
-    def check_funds(self, side: int, qty: int, mode: str) -> str:
+    def check_funds(self, side: int, qty: int, mode: str, credit: bool = False) -> str:
         """練習日の終値で計算して、資金が足りなければ知らせる文。足りれば空。"""
         price, rate = self.latest_price()
-        lack = self.session.shortage(side * qty, mode, price, rate, self.costs)
-        return self._funds_text(side, lack, self.words("今日の終値で計算")) if lack else ""
+        s = self.session
+        if not s.fx and mode == "open" and (credit or side < 0) and self.costs.margin_min:
+            deposit = s.account(self.costs, s.current).margin(price, rate).deposit
+            if deposit < self.costs.margin_min:
+                return (f"信用で建てるには、保証金（現金から信用の含み損を引いた額）が"
+                        f"<b>{self.costs.margin_min:,.0f}円以上</b>必要です。<br>"
+                        f"今の保証金：<b>{max(0.0, deposit):,.0f}円</b><br>"
+                        "資金は、チャートの右クリックの「架空資金の入金」で足せます。")
+        lack = s.shortage(side * qty, mode, price, rate, self.costs, credit=credit)
+        return self._funds_text(side, lack, self.words("今日の終値で計算"), credit) if lack else ""
 
     def _order_warning(self) -> tuple:
         """入力中の注文の (見出し, 説明)。問題がなければ空。"""
         qty, side = self.panel.quantity.value(), self.order_side
         if not (self.active and qty and side):
             return ()
-        if side < 0 and not self.order_mode and not self.session.fx:
-            held = sum(lot[1] for lot in self.holdings(1))
-            return () if qty <= held else (
-                "保有している株数を超えています",
-                f"保有は {held:,}株です。持っていない株を売るときは、<br>操作の箱の「売る」から「新規に売る」を選んでください。")
-        text = self.check_funds(side, qty, self.order_mode)
+        if side < 0 and self.order_mode != "open" and not self.session.fx:
+            credit = self.order_credit
+            held = sum(lot[1] for lot in self.holdings(1, credit))
+            if qty > held:
+                name = "信用買い" if credit else "現物の保有"
+                return (f"{name}の株数を超えています",
+                        f"{name}は {held:,}株です。持っていない株を売るときは、<br>"
+                        "操作の箱の「売る」から「信用で新規に売る」を選んでください。")
+            return ()
+        text = self.check_funds(side, qty, self.order_mode, self.order_credit)
         return ("資金が足りません", text) if text else ()
 
     def _warn_near_order(self, title: str, text: str, seconds: int = 0) -> None:
@@ -303,11 +325,7 @@ class PracticeController(QtCore.QObject):
         elif not self.order_side:
             text = "「買い」か「売り」を選んでください"
         else:
-            text = f"{'買い' if self.order_side > 0 else '売り'} {qty:,}"
-        if qty and self.order_mode == "open" and self.order_side < 0:
-            text = f"新規売り {qty:,}"
-        elif qty and self.order_mode == "close" and self.order_side > 0:
-            text = f"買い戻し {qty:,}"
+            text = f"{pr.order_name(self.order_side, self.order_mode, self.order_credit)} {qty:,}"
         ordered = bool(qty and self.order_side and self.active)
         if ordered:
             text += "通貨" if self.session.fx else "株"
@@ -346,7 +364,8 @@ class PracticeController(QtCore.QObject):
         else:
             order = self.order_side * self.panel.quantity.value()
             if order and not self._order_warning():
-                after = ps.preview(s, order, self.order_mode, self.order_lots, *self.latest_price(), self.costs)
+                after = ps.preview(s, order, self.order_mode, self.order_lots, *self.latest_price(), self.costs,
+                                   self.order_credit)
             bars = self.bars(s)
             close = np.array([b.close for b in bars[-25:]])
             facts = [f"{n}日線より{'上' if close[-1] > line else '下' if close[-1] < line else '同じ'}"
@@ -479,10 +498,10 @@ class PracticeController(QtCore.QObject):
         if bars is None:
             bars = self.bars(self.session, False)
         day = self.session.advance(bars, self.order_side * qty, self.panel.memo.text(),
-                                   self.costs, self.rate, self.order_lots, self.order_mode)
+                                   self.costs, self.rate, self.order_lots, self.order_mode, self.order_credit)
         if save:  # 日付ジャンプでは、最後に1回だけ保存する
             self.files.save(self.session)
-        self.order_side, self.order_lots, self.order_mode = 0, None, ""
+        self.order_side, self.order_lots, self.order_mode, self.order_credit = 0, None, "", False
         self.panel.quantity.setValue(0)
         self.panel.memo.clear()
         return day
@@ -503,10 +522,41 @@ class PracticeController(QtCore.QObject):
         self._report_reserves()
         if day.rejected:
             self.window.status.setText(f"注文は約定しませんでした: {day.rejected}")
-            lack = self.session.shortage(day.order, day.mode, day.price, day.rate, self.costs)
+            lack = self.session.shortage(day.order, day.mode, day.price, day.rate, self.costs, credit=day.credit)
             self._warn_near_order(
                 "資金が足りず、約定しませんでした" if lack else "約定しませんでした",
-                self._funds_text(1 if day.order > 0 else -1, lack, "始値で計算") if lack else day.rejected, 15)
+                self._funds_text(1 if day.order > 0 else -1, lack, "始値で計算", day.credit)
+                if lack else day.rejected, 15)
+        self._warn_margin_call()
+
+    def margin_text(self) -> str:
+        """信用の建玉があるときの、保証金と維持率の1行。なければ空。"""
+        s = self.session
+        if s is None or s.fx:
+            return ""
+        price, rate = (s.final_price, s.final_rate) if s.ended else self.latest_price()
+        m = s.account(self.costs).margin(price, rate)
+        if m.ratio is None:
+            return ""
+        text = (f"信用：建玉 {m.value:,.0f}円、保証金 {m.deposit:,.0f}円、維持率 {m.ratio:.1f}%、"
+                f"余力 {max(0.0, m.free(self.costs.margin_rate)):,.0f}円")
+        if m.ratio < self.costs.margin_keep:
+            text += f"（維持率が{self.costs.margin_keep:g}%を下回っています：追証）"
+        return text
+
+    def _warn_margin_call(self) -> None:
+        """信用の維持率が最低を下回ったら、知らせる。練習なので、建玉を勝手に決済はしない。"""
+        s = self.session
+        if s is None or s.fx:
+            return
+        m = s.account(self.costs).margin(*self.latest_price())
+        if m.ratio is not None and m.ratio < self.costs.margin_keep:
+            need = m.value * self.costs.margin_rate / 100 - m.deposit
+            self._warn_near_order(
+                "追証です（保証金維持率が足りません）",
+                f"維持率は <b>{m.ratio:.1f}%</b> で、最低の {self.costs.margin_keep:g}% を下回りました。<br>"
+                f"本当の取引なら、入金（約{need:,.0f}円で委託保証金率の{self.costs.margin_rate:g}%に戻ります）か、"
+                "建玉の決済が求められます。<br>練習では、建玉はそのまま残します。", 15)
 
     # --- 予約注文と、条件で進める ---
 
@@ -514,11 +564,12 @@ class PracticeController(QtCore.QObject):
         unit = "通貨" if self.session.fx else "株"
         return f"{r.action} {abs(r.order):,}{unit}（{ps.price_text(self.session, r.price)}）"
 
-    def place_reserve(self, side: int, kind: str, price: float, qty: int, mode: str) -> None:
+    def place_reserve(self, side: int, kind: str, price: float, qty: int, mode: str,
+                      credit: bool = False) -> None:
         """操作の箱からの予約注文。次の足から、値段に届けば約定する。誤りは ValueError。"""
         if not self.active:
             raise ValueError("練習を始めてください。")
-        r = self.session.place(side * qty, kind, price, mode, self.costs, self.panel.memo.text())
+        r = self.session.place(side * qty, kind, price, mode, self.costs, self.panel.memo.text(), credit)
         self.files.save(self.session)
         self.window.status.setText(f"予約しました: {self.reserve_label(r)}")
         self.show_reserves()
@@ -738,10 +789,12 @@ class PracticeController(QtCore.QObject):
             + ("（1時間足）" if s.hourly else "")
         p.summary.setText(
             f"<b>{head}</b><br>損益：<b>{profit:+,.0f}円</b>"
-            f"（実現 {a.realized:+,.0f}、手数料 {a.fees:,.0f}、税金 {a.tax:,.0f}）")
+            f"（実現 {a.realized:+,.0f}、手数料 {a.fees:,.0f}、税金 {a.tax:,.0f}"
+            + (f"、金利・貸株料 {a.interest:,.0f}" if a.interest else "") + "）"
+            + (f"<br>{self.margin_text()}" if self.margin_text() else ""))
         self.window.show_account(hr.full(s.current), f"{a.cash:,.0f}円",
                                  f"{a.equity(price, rate, s.fx):,.0f}円")
-        cost = sum(abs(qty) * price * lot_rate for _date, qty, price, lot_rate in a.lots)
+        cost = sum(abs(lot[1]) * lot[2] * lot[3] for lot in a.lots)
         gain = a.unrealized(price, rate, s.fx)
         self.window.action_box.show_total(profit, profit / a.deposited if a.deposited else 0.0)
         self.window.action_box.show_gain(gain if a.lots else None, gain / cost if cost else 0.0)

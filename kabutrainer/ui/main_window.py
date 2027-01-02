@@ -235,7 +235,7 @@ class MainWindow(QtWidgets.QMainWindow):
         r.add_button(page, "取引ルール", practice.edit_rules)
         r.add_button(page, "取引のコツ帳", practice.edit_notes)
         page = r.add_page("設定")
-        r.add_button(page, "手数料と税金", practice.edit_costs)
+        r.add_button(page, "手数料・税金・信用", practice.edit_costs)
         r.add_button(page, "FXのスプレッド", practice.edit_costs)
         r.add_button(page, "キー操作の変更", later="後の版")
         page = r.add_page("ヘルプ")
