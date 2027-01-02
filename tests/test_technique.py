@@ -202,6 +202,20 @@ class TestTechniqueScreen(TestPracticeScreen):
         self.open()
         self.assertEqual(self.win.practice.levels, set())
 
+    def test_zigzag_technique_draws_zigzag(self):
+        self.start()
+        p, chart = self.win.practice, self.win.chart
+        self.win.set_indicators([i for i in chart.indicators if i.key != "zigzag"])
+        p.show_forecast()
+        self.assertFalse(chart.advice_zigzag)
+        before = len(chart.advice_items)
+        p.library.choose("zigzag", True)
+        p.show_forecast()
+        self.assertTrue(chart.advice_zigzag)
+        self.assertGreater(len(chart.advice_items), before)
+        p.set_show_advice(False)
+        self.assertFalse(chart.advice_zigzag)
+
     def test_choose_show_and_hide(self):
         self.start()
         p, chart = self.win.practice, self.win.chart
