@@ -237,6 +237,11 @@ class PracticeFiles(QtCore.QObject):
             self.settings.setValue("recent_files", json.dumps(recent[:RECENT], ensure_ascii=False))
         self.show_title()
 
+    def detach(self) -> None:
+        """別の練習に移るとき。次に保存するとき、前の練習のファイルを黙って上書きしないように切り離す。"""
+        if self.document:
+            self._set_document(None)
+
     def _recent(self) -> List[str]:
         try:
             return [str(p) for p in json.loads(self.settings.value("recent_files") or "[]")]
@@ -405,8 +410,8 @@ class PracticeFiles(QtCore.QObject):
         w.chart.release()
         if session is not None:
             p.files.save(session)
-        self._set_document(path)
         p._open(session)
+        self._set_document(path)
         self._restore_view(data.get("view") or {})
         self.mark_clean()
         w.status.setText(f"「{path.stem}」を開きました。")

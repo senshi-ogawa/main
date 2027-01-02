@@ -44,6 +44,7 @@ OPERANDS = {
     "loss": ("含み損（%）", "", 0), "gain": ("含み益（%）", "", 0),
     "number": ("数値", "値", 70),
 }
+MAX_DAYS = 5000     # 日数の欄の上限（約20年）
 STALL = ("stall_high", "stall_low")  # 停滞していない日は値がなく、条件は成り立たない
 OPS = {"gt": "より大きい", "ge": "以上", "lt": "より小さい", "le": "以下",
        "cross_up": "を上に抜けた", "cross_down": "を下に抜けた"}
@@ -248,7 +249,7 @@ class Series:
         return self.cache[key, n]
 
     def _compute(self, key: str, n: float) -> np.ndarray:
-        d, p = self.data, max(1, int(n))
+        d, p = self.data, min(MAX_DAYS, max(1, int(n)))
         if key in ("close", "open", "high", "low", "volume"):
             return np.asarray(getattr(d, key), dtype=float)
         if key == "number":

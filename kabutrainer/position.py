@@ -6,9 +6,11 @@
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 from dataclasses import dataclass, field
 from typing import List, Optional
 
+from .hourly import CLOSING_HOUR, is_hourly
 from .practice import Costs, Day, Session
 from .rules import STEPS
 
@@ -141,13 +143,24 @@ def _advice(s: Session, v: View, price: float, rate: float) -> tuple:
     return "売りを買い戻しました", [t for t in out if t]
 
 
+def _next_fill(session: Session) -> str:
+    """次に約定しそうな足。信用の金利はこの日までで数える（休日は土日だけを考える）。"""
+    now = session.current_date
+    if is_hourly(now) and (session.fx or now.hour < CLOSING_HOUR):
+        return (now + dt.timedelta(hours=1)).isoformat()
+    after = now + dt.timedelta(days=1)
+    while after.weekday() > 4:
+        after += dt.timedelta(days=1)
+    return after.isoformat()
+
+
 def preview(session: Session, order: int, mode: str, lots: Optional[list], price: float, rate: float,
             costs: Costs, credit: bool = False) -> View:
     """入力中の注文が、この価格で約定した場合の状態。元の記録は変えない。"""
     # 記録は書き換えないので、日ごとの判断の並びだけを新しくする（長い練習で deepcopy は遅い）
     s = dataclasses.replace(session, days=list(session.days))
     fee = 0.0 if s.fx else costs.fee(abs(order) * price)
-    s.days.append(Day(s.current, order, fill_date="9998-01-01", price=price, rate=rate, fee=fee,
+    s.days.append(Day(s.current, order, fill_date=_next_fill(s), price=price, rate=rate, fee=fee,
                       mode=mode, lots=[list(x) for x in lots or []], credit=credit and not s.fx))
     return read(s, price, rate, costs)
 

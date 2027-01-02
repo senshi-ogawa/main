@@ -43,6 +43,11 @@ LAYOUT_VERSION = 2  # ボックスの作りを変えたら上げる (前の配�
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def _point(value, default: QtCore.QPoint) -> QtCore.QPoint:
+    """設定から読んだ位置。壊れていれば default。"""
+    return value if isinstance(value, QtCore.QPoint) else default
+
+
 def last_weekday_before(today: dt.date) -> dt.date:
     d = today - dt.timedelta(days=1)
     while d.weekday() >= 5:
@@ -79,6 +84,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.setWindowTitle(APP_TITLE)
         self.resize(1360, 860)
+        self.setMinimumHeight(710)           # 操作の箱に、建玉が収まる高さ
 
         saved = self.settings.value("interval")
         self.interval = saved if saved in hr.NAMES else hr.DAY  # チャートに出す足
@@ -107,8 +113,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self._default_sizes()
         self._default_layout = self.saveState(LAYOUT_VERSION)
         saved = self.settings.value("state")
-        if saved is not None:
-            self.restoreGeometry(self.settings.value("geometry"))
+        if isinstance(saved, QtCore.QByteArray):    # 設定のファイルが壊れていたら、標準の配置で開く
+            geometry = self.settings.value("geometry")
+            if isinstance(geometry, QtCore.QByteArray):
+                self.restoreGeometry(geometry)
             self.restoreState(saved, LAYOUT_VERSION)
         self._set_modes(self.settings.value)
         self.documents = PracticeFiles(self)
@@ -132,6 +140,7 @@ class MainWindow(QtWidgets.QMainWindow):
         fonts.apply(value)
         self.settings.setValue("font_scale", fonts.scale)
         self._title_font()
+        QtCore.QTimer.singleShot(0, self, self._fit_bars)
         self.practice.refresh()
         self.practice.show_forecast()
         self.update_action_box()
@@ -283,11 +292,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.addDockWidget(top, self.ribbon_dock)
         self.splitDockWidget(self.info_dock, self.ribbon_dock, QtCore.Qt.Orientation.Vertical)
 
-    def _default_sizes(self) -> None:
-        self.resizeDocks([self.dock, self.practice_dock], [200, 520], QtCore.Qt.Orientation.Vertical)
+    def _fit_bars(self) -> None:
+        """情報バーとリボンを、中身が収まる高さにする。"""
         self.resizeDocks([self.info_dock, self.ribbon_dock],
                          [d.widget().sizeHint().height() for d in (self.info_dock, self.ribbon_dock)],
                          QtCore.Qt.Orientation.Vertical)
+
+    def _default_sizes(self) -> None:
+        self.resizeDocks([self.dock, self.practice_dock], [200, 520], QtCore.Qt.Orientation.Vertical)
+        self._fit_bars()
         self.resizeDocks([self.dock], [430], QtCore.Qt.Orientation.Horizontal)
 
     # --- 描画 ---
@@ -298,8 +311,11 @@ class MainWindow(QtWidgets.QMainWindow):
         chart.ask_text = self._ask_text
         box = self.draw_box = DrawBox(chart)
         box.hide()
-        self.draw_pos = self.settings.value("draw_box", QtCore.QPoint(360, 70))
-        self.chart.level_pos = float(self.settings.value("level_pos", LEVEL_POS))
+        self.draw_pos = _point(self.settings.value("draw_box"), QtCore.QPoint(360, 70))
+        try:
+            self.chart.level_pos = float(self.settings.value("level_pos", LEVEL_POS))
+        except (TypeError, ValueError):
+            self.chart.level_pos = LEVEL_POS
         self.chart.level_moved.connect(self._keep_level_pos)
         self.chart.show_stalls = self.settings.value("show_stalls") != "false"
         self._tab_before_drawing = 3
@@ -526,7 +542,7 @@ class MainWindow(QtWidgets.QMainWindow):
         box = self.action_box = ActionBox(self.chart, self.practice)
         box.hide()
         self.action_box_wanted = True
-        self.action_pos = settings.value("actions", QtCore.QPoint(12, 70))
+        self.action_pos = _point(settings.value("actions"), QtCore.QPoint(12, 70))
         practice = self.practice
         box.buttons["next"].clicked.connect(practice.next_day)
         box.buttons["back"].clicked.connect(practice.previous_day)
@@ -701,7 +717,13 @@ class MainWindow(QtWidgets.QMainWindow):
     def _build_practice_dock(self) -> None:
         self.practice_dock = QtWidgets.QDockWidget("練習", self)
         self.practice_dock.setObjectName("practice")
-        self.practice_dock.setWidget(self.practice.panel)
+        around = QtWidgets.QScrollArea()     # 文字を大きくしても、窓の高さを押し広げない
+        around.setWidgetResizable(True)
+        around.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        around.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        around.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        around.setWidget(self.practice.panel)
+        self.practice_dock.setWidget(around)
         self.addDockWidget(QtCore.Qt.DockWidgetArea.RightDockWidgetArea, self.practice_dock)
 
     def show_practice_dock(self) -> None:

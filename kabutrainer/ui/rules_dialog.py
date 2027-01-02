@@ -5,7 +5,7 @@ import copy
 
 from PySide6 import QtCore, QtWidgets
 
-from ..rules import KINDS, OPERANDS, OPS, Rule, Rulebook
+from ..rules import KINDS, MAX_DAYS, OPERANDS, OPS, Rule, Rulebook
 
 
 class Operand(QtWidgets.QWidget):
@@ -18,7 +18,6 @@ class Operand(QtWidgets.QWidget):
         for key, (label, _unit, _default) in choices.items():
             self.kind.addItem(label, key)
         self.number = QtWidgets.QDoubleSpinBox()
-        self.number.setRange(-1e9, 1e9)
         self.number.setDecimals(2)
         layout = QtWidgets.QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -32,6 +31,7 @@ class Operand(QtWidgets.QWidget):
         _label, unit, default = self.choices[self.kind.currentData()]
         self.number.setVisible(bool(unit))
         self.number.setDecimals(0 if unit == "日" else 2)
+        self.number.setRange(*((1, MAX_DAYS) if unit == "日" else (-1e9, 1e9)))
         self.number.setSuffix(" 日" if unit == "日" else "")
         self.number.setValue(default)
 

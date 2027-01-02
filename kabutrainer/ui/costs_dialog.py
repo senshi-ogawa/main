@@ -4,7 +4,7 @@ from __future__ import annotations
 from PySide6 import QtWidgets
 
 from ..data import universe
-from ..practice import FEE_PRESETS, Costs
+from ..practice import FEE_PRESETS, Costs, usable_tier
 
 
 class CostsDialog(QtWidgets.QDialog):
@@ -79,11 +79,11 @@ class CostsDialog(QtWidgets.QDialog):
             tiers = sorted(
                 [float(v) for v in line.split(",", 1)]
                 for line in self.table.toPlainText().splitlines() if line.strip())
-            if any(len(t) != 2 for t in tiers):
+            if any(len(t) != 2 or not usable_tier(*t) for t in tiers):
                 raise ValueError
         except ValueError:
             QtWidgets.QMessageBox.warning(
-                self, "手数料", "1行に「代金の上限,手数料」の形で、数字を入れてください。")
+                self, "手数料", "1行に「代金の上限,手数料」の形で、0以上の数字を入れてください。")
             return
         self.result_costs = Costs(tiers, self.tax.isChecked(), self.tax_rate.value(),
                                   {s: b.value() for s, b in self.spreads.items() if b.value()},

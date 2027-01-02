@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 import uuid
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -69,17 +70,24 @@ class Costs:
         return self.spreads.get(symbol, 0.0) * step / 2
 
 
+def usable_tier(limit: float, fee: float) -> bool:
+    """手数料の表の1行として使えるか。nan や無限大、マイナスは使えない。"""
+    return 0 <= limit < float("inf") and 0 <= fee < float("inf")
+
+
 def costs_from_dict(data) -> Costs:
-    """保存した手数料の設定。形が違えば ValueError。"""
+    """保存した手数料の設定。形が違えば ValueError。使えない行は除く（前の版では保存できた）。"""
     if not isinstance(data, dict):
         raise ValueError("手数料の設定の形式が違います。")
     costs = Costs(**data)
-    number = lambda v: type(v) in (int, float)
+    number = lambda v: type(v) in (int, float) and math.isfinite(v)
+    plain = lambda v: type(v) in (int, float)
     if not isinstance(costs.tiers, list) or not all(
-            isinstance(t, list) and len(t) == 2 and all(map(number, t)) for t in costs.tiers) \
+            isinstance(t, list) and len(t) == 2 and all(map(plain, t)) for t in costs.tiers) \
             or not isinstance(costs.tax, bool) or not number(costs.tax_rate) \
             or not isinstance(costs.spreads, dict) or not all(map(number, costs.spreads.values())):
         raise ValueError("手数料の設定の形式が違います。")
+    costs.tiers = [t for t in costs.tiers if usable_tier(*t)]
     return costs
 
 
@@ -451,11 +459,11 @@ class Session:
 
     def _check_lots(self, order: int, lots: List[list], costs: Costs, credit: bool = False) -> None:
         held = {lot[0]: lot[1] for lot in self.account(costs, self.current).lots
-                if order > 0 or self.fx or bool(lot[4]) == credit}
+                if lot[1] * order < 0 and (order > 0 or self.fx or bool(lot[4]) == credit)}
         for date, qty in lots:
             if qty % self.unit or qty < 0:
                 raise ValueError(f"数量は{self.unit:,}の倍数にしてください。")
-            if qty and (held.get(date, 0) * order >= 0 or qty > abs(held[date])):
+            if qty > abs(held.get(date, 0)):
                 raise ValueError("指定した分の保有が足りません。")
         if sum(qty for _date, qty in lots) != abs(order):
             raise ValueError("指定した数量の合計が、注文の数量と違います。")
