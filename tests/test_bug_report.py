@@ -403,7 +403,7 @@ class TestScreen(tp.TestPracticeScreen):
         practice.set_order(1, 300, "open")
         practice.next_day()
         self.win.show()
-        for scale, size in ((2.0, (1280, 745)), (1.8, (1366, 728)), (1.4, (900, 710)), (1.0, (1280, 800))):
+        for scale, size in ((2.0, (900, 710)), (2.0, (1280, 745)), (1.8, (1366, 728)), (1.4, (900, 710)), (1.0, (1280, 800))):
             self.win.set_font_scale(scale)
             self.win.resize(*size)
             for _ in range(3):
@@ -411,6 +411,7 @@ class TestScreen(tp.TestPracticeScreen):
             for button in (*box.buttons.values(), box.reserve, box.run, box.cancel, box.finish):
                 bottom = button.mapTo(self.win.chart, QtCore.QPoint(0, button.height())).y()
                 self.assertLessEqual(bottom, self.win.chart.height(), (scale, button.text()))
+            self.assertLessEqual(box.width(), self.win.chart.width(), scale)
         for room in (150, 186, 400, 800):                            # Windows のいちばん小さい窓では、186 しか残らない
             with mock.patch.object(self.win.chart, "height", return_value=room):
                 box.fit()

@@ -27,7 +27,7 @@ RESERVE_CHOICES = (
     ("指値で売る（上がったら売る）", -1, LIMIT, "この値段まで上がったら売る（利益確定など）"),
     ("逆指値で売る（下がったら売る）", -1, STOP, "この値段まで下がったら売る（損切りなど）"),
 )
-COMPACT_SCALE = 1.2     # 場所が足りないときの、箱の中の文字の倍率の上限
+COMPACT_SCALE = (9, 1.2, 1.0, 0.8)     # 詰め方ごとの、箱の中の文字の倍率の上限
 GAIN, LOSS, EVEN = "#d6303a", "#1f6fc4", "#555555"  # 前日比と同じく、プラスは赤、マイナスは青
 
 
@@ -250,6 +250,16 @@ class ActionBox(FloatingBox):
         self.choices: dict = {}
         self.rows: list = []
         self.quantity = None
+        # 窓の大きさのほか、上のバーの高さが変わったときも、チャートの広さに合わせ直す
+        self._refit = QtCore.QTimer(self)
+        self._refit.setSingleShot(True)
+        self._refit.timeout.connect(self.fit)
+        parent.installEventFilter(self)
+
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() == QtCore.QEvent.Type.Resize and watched is self.parentWidget():
+            self._refit.start(0)
+        return False
 
     def show_gain(self, value: Optional[float], percent: float = 0.0) -> None:
         """含み損益。保有がなければ value は None。"""
@@ -561,7 +571,7 @@ class ActionBox(FloatingBox):
 
     def _limit(self) -> float:
         """この箱の文字の倍率。詰めるときは、大きくしすぎない。"""
-        return min(fonts.scale, COMPACT_SCALE) if self.compact else fonts.scale
+        return min(fonts.scale, COMPACT_SCALE[self.compact])
 
     def _arrange(self, compact: int) -> QtCore.QSize:
         """並べ方を決めて、建玉の欄を除いた大きさを返す。"""
@@ -576,7 +586,7 @@ class ActionBox(FloatingBox):
                 button.setMinimumHeight(28 if compact else 34)
             columns = 4 if compact >= 2 else 2
             for n, button in enumerate(self.buttons.values()):
-                button.setMinimumSize(100 if compact >= 2 else 140, 38 if compact else 48)
+                button.setMinimumSize(80 if compact >= 2 else 140, 38 if compact else 48)
                 self.grid.addWidget(button, n // columns, n % columns)
             for button in (self.cancel, self.finish):
                 (self.more if compact == 3 else self.ends).addWidget(button, 1)
