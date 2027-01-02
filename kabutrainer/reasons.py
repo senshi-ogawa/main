@@ -1,5 +1,7 @@
 """分析で出た手法を、「今後の見通し」の根拠にまとめる。画面 (Qt) には依存しない。
 
+ローソク足の並びと移動平均線の並びを核とし、次に過去の節目、最後にその他の指標を見る (SHARES)。
+
 手法を2つに分けて見る。流れを見る手法（移動平均線、トレンド、チャートの形など）は、期間を通した向きの根拠にする。
 行きすぎや折り返しを見る手法（RSI、ローソク足など）は、目先の動きの根拠にする。
 流れが上で目先が下なら「下げてから上がる」、その逆なら「上げてから下がる」の根拠になる。
@@ -8,12 +10,24 @@ from __future__ import annotations
 
 from typing import Dict, List, NamedTuple, Sequence, Tuple
 
-from .analysis import DOWN, FLAT, UP, Finding
+from . import lineup
+from .analysis import AVERAGE, CANDLE, DOWN, FLAT, LEVEL, UP, Finding
 
 UPWARD, DIP, SIDE, SPIKE, DOWNWARD = range(5)   # outlook.SCENARIOS の番号
 
+CANDLES, AVERAGES, LEVELS, OTHERS = range(4)   # 見る順。初めの2つが核
+TIERS = ("ローソク足の並び", "移動平均線の並び", "節目", "その他の指標")
+SHARES = (0.3, 0.3, 0.2, 0.2)   # それぞれの重さの上限。核の2つで6割
+
 # (手法の名前の初め, 目先を見る手法か, 上向きの理由, 下向きの理由, どちらでもないときの理由)
 _TABLE: Tuple[Tuple[str, bool, str, str, str], ...] = (
+    (lineup.RISING, True, "3本続けて、高値も安値も上がっている", "", ""),
+    (lineup.FALLING, True, "", "3本続けて、高値も安値も下がっている", ""),
+    (lineup.STRONG, True, "この5本は、上げの方が大きい", "", ""),
+    (lineup.WEAK, True, "", "この5本は、下げの方が大きい", ""),
+    (lineup.MIXED, True, "", "", "この5本は、上げと下げが打ち消し合っている"),
+    (lineup.FLOW, False, "25日線が75日線の上にあり、大きな流れは上", "25日線が75日線の下にあり、大きな流れは下", ""),
+    (lineup.NEAR, True, "5日線が25日線の上にあり、目先は強い", "5日線が25日線の下にあり、目先は弱い", ""),
     ("ダブルボトム", False, "同じ安値で2回下げ止まった", "", ""),
     ("ダブルトップ", False, "", "同じ高値で2回止められた", ""),
     ("トリプルボトム", False, "同じ安値で3回下げ止まった", "", ""),
@@ -73,25 +87,44 @@ class Reason(NamedTuple):
     why: str            # 短い理由
     direction: int
     near: bool          # 目先を見る手法か
-    weight: float       # 近さ (0〜1)。同じ分類の2つ目からは軽くする
+    weight: float       # 重さ。近さと、どの並び・指標か (SHARES) で決まる
+    tier: int           # TIERS の番号
 
 
 def _row(name: str):
     return next((r for r in _TABLE if name.startswith(r[0])), None)
 
 
+def tier(f: Finding) -> int:
+    if f.category == CANDLE:
+        return CANDLES
+    if f.category == AVERAGE and not f.name.startswith("一目"):
+        return AVERAGES
+    return LEVELS if f.category == LEVEL and not f.name.startswith("出来高") else OTHERS
+
+
 def reasons(findings: Sequence[Finding]) -> List[Reason]:
-    """手法ごとの根拠。重い順。似た手法を何度も数えないよう、同じ分類・同じ向きの2つ目は半分、3つ目は3分の1にする。"""
+    """手法ごとの根拠。核になるものから、重い順。
+
+    似た手法を何度も数えないよう、同じ分類・同じ向きの2つ目は半分、3つ目は3分の1にする。
+    そのうえで、ローソク足・移動平均線・節目・その他の合計が、それぞれ SHARES を超えないようにする。
+    """
     seen: Dict[tuple, int] = {}
+    sums = [0.0] * len(TIERS)
     out = []
     for f in sorted(findings, key=lambda f: -f.score):
         row = _row(f.name)
         near = bool(row and row[1])
         why = row[{UP: 2, DOWN: 3, FLAT: 4}[f.direction]] if row else ""
+        if f.name in (lineup.ABOVE, lineup.BELOW):      # 回数と値段が要るので、読み方をそのまま使う
+            near, why = True, f.reading.rstrip("。").replace(f"{f.name} ", "", 1)
         group = (f.category, f.direction, near)
         seen[group] = seen.get(group, 0) + 1
-        out.append(Reason(f.name, why or f.reading.split("。")[0], f.direction, near, f.score / 100 / seen[group]))
-    return sorted(out, key=lambda r: -r.weight)
+        weight, t = f.score / 100 / seen[group], tier(f)
+        sums[t] += weight
+        out.append(Reason(f.name, why or f.reading.split("。")[0], f.direction, near, weight, t))
+    out = [r._replace(weight=r.weight * SHARES[r.tier] / max(1.0, sums[r.tier])) for r in out]
+    return sorted(out, key=lambda r: (r.tier, r.name not in lineup.NOW, -r.weight))   # 何日か前の形より、今の並びを先に
 
 
 def _total(items: Sequence[Reason], direction: int, near: bool) -> float:
@@ -104,27 +137,29 @@ def support(items: Sequence[Reason]) -> List[float]:
     near_up, near_down = (_total(items, d, True) for d in (UP, DOWN))
     flat = sum(r.weight for r in items if r.direction == FLAT)
     points = [0.0] * 5
-    points[UPWARD] = up + 0.5 * near_up
-    points[DOWNWARD] = down + 0.5 * near_down
+    points[UPWARD] = up + 0.7 * near_up
+    points[DOWNWARD] = down + 0.7 * near_down
     points[SIDE] = flat + min(up, down)          # 上向きと下向きが打ち消し合う
-    points[DIP] = 1.5 * min(up, near_down)
-    points[SPIKE] = 1.5 * min(down, near_up)
+    points[DIP] = 2 * min(up, near_down)
+    points[SPIKE] = 2 * min(down, near_up)
     total = sum(points)
     return [p / total for p in points] if total else [0.2] * 5
 
 
-def backing(items: Sequence[Reason], kind: int, most: int = 3) -> List[Reason]:
-    """その進み方の根拠になる手法。重い順。"""
+def backing(items: Sequence[Reason], kind: int) -> List[Reason]:
+    """その進み方の根拠になる手法。核になるものから順に、多すぎないように選ぶ。"""
     def pick(direction: int, near: bool) -> List[Reason]:
         return [r for r in items if r.direction == direction and r.near == near]
 
     if kind in (UPWARD, DOWNWARD):
         side = UP if kind == UPWARD else DOWN
-        return [r for r in items if r.direction == side][:most]
+        most = (1, 2, 1, 2)
+        return [r for t, n in enumerate(most) for r in
+                [r for r in items if r.direction == side and r.tier == t][:n]]
     if kind in (DIP, SPIKE):      # 流れと目先の両方がそろって、初めて根拠になる
         side = UP if kind == DIP else DOWN
         main, near = pick(side, False), pick(-side, True)
-        return main[:1] + near[:most - 1] if main and near else []
+        return main[:1] + near[:2] if main and near else []
     main_up, main_down = pick(UP, False), pick(DOWN, False)
-    flat = [r for r in items if r.direction == FLAT][:most]
+    flat = [r for r in items if r.direction == FLAT][:3]
     return flat or (main_up[:1] + main_down[:1] if main_up and main_down else [])

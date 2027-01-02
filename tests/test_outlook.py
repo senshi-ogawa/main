@@ -10,6 +10,7 @@ import numpy as np
 from test_practice import TestPracticeScreen, TOYOTA  # QT_QPA_PLATFORM もここで決まる
 
 from kabutrainer import analysis as an
+from kabutrainer import lineup as lu
 from kabutrainer import outlook as ol
 from kabutrainer import reasons as rs
 from kabutrainer.chart_data import ChartData
@@ -43,7 +44,7 @@ class TestOutlook(unittest.TestCase):
         d, days = walk(400), 5
         past = ol._past(d)
         kinds, _final = ol._outcomes(d, past, days)
-        for i in range(ol.BACK, 400 - days):
+        for i in range(80, 400 - days):
             steps = np.diff(np.log(d.close[i - ol.BACK:i + 1]))
             move = np.log(d.close[i + 1:i + days + 1] / d.close[i]) / (steps.std() * days ** 0.5)
             end, top, bottom = move[-1], move.max(), move.min()
@@ -90,7 +91,8 @@ class TestReasons(unittest.TestCase):
         self.assertEqual(items[0].why, "短い平均線が長い平均線を上に抜けた")
         self.assertEqual(rs.reasons([found("新しい手法", 1)])[0].why, "読み方")
         twice = rs.reasons([flow, found("パーフェクトオーダー（上昇）", 1, 80)])
-        self.assertEqual([r.weight for r in twice], [0.9, 0.4])           # 似た手法の2つ目は半分
+        self.assertAlmostEqual(twice[0].weight / twice[1].weight, 0.9 / 0.4)   # 似た手法の2つ目は半分
+        self.assertAlmostEqual(sum(r.weight for r in twice), rs.SHARES[rs.AVERAGES])
 
     def test_every_known_method_has_a_short_reason(self):
         for key in PatternStats.load(Path("/なし")).data["patterns"]:
@@ -106,7 +108,65 @@ class TestReasons(unittest.TestCase):
         self.assertAlmostEqual(share.sum(), 1)
 
 
+class TestLineup(unittest.TestCase):
+    def test_the_core_is_always_read(self):
+        for seed in range(20):
+            d = walk(400, seed)
+            used = rs.reasons(ol.examine(d, 399).findings)
+            self.assertLessEqual({rs.CANDLES, rs.AVERAGES}, {r.tier for r in used})
+            for t, most in enumerate(rs.SHARES):
+                self.assertLessEqual(sum(r.weight for r in used if r.tier == t), most + 1e-9)
+
+    def test_directions(self):
+        up = 1000 * 1.004 ** np.arange(300)
+        for close, side in ((up, 1), (up[::-1], -1)):
+            d = ChartData(walk(300).dates, close, close * 1.01, close * 0.99, close, close)
+            self.assertEqual({f.direction for f in lu.candles(d) + lu.averages(d)}, {side})
+
+    def test_counts_past_levels(self):
+        """100と110の間を行き来した後は、上も下も、何度も止まった節目になる。"""
+        close = 105 + 5 * np.sin(np.arange(260) * 2 * np.pi / 40)
+        d = ChartData(walk(260).dates, close, close + 1, close - 1, close, close)
+        above, below = lu.levels(d)
+        self.assertEqual((above.name, above.direction, below.name, below.direction), (lu.ABOVE, -1, lu.BELOW, 1))
+        self.assertIn("0回抜け", above.reading)
+
+    def test_selected_width_is_kept_in_reach(self):
+        self.assertEqual([ol.span(a, 999) for a in (995, 900, 0)], [60, 100, 400])
+        self.assertIsNotNone(ol.read(walk(900), 20, 400))
+
+
 class TestOutlookScreen(TestPracticeScreen):
+    def test_analysis_with_the_latest_bar_is_the_same_forecast(self):
+        d = walk(900)
+        self.win.store.write_bars(TOYOTA.symbol, [
+            Bar(*x, 1000) for x in zip(d.dates, d.open, d.high, d.low, d.close)], replace_all=True)
+        self.pick("7203")
+        p, chart = self.win.practice, self.win.chart
+        p.start(d.dates[700], 1_000_000)
+        self.assertIs(p.panel.tabs.currentWidget(), p.panel.outlook_page)     # 初めに見える
+        chart.selection = (580, 700)
+        self.win.analyze_selection()
+        dialog = self.win.analysis
+        self.assertIn("直近121本", dialog.outlook.text())
+        self.assertEqual(dialog.outlook.text(), p.panel.outlook.text())
+        self.assertNotIn("3位", dialog.outlook.text())
+        dialog.outlook.linkActivated.emit("more")
+        self.assertIn("5位", dialog.outlook.text())
+        self.assertEqual(dialog.outlook.text(), p.panel.outlook.text())
+        self.assertIn("1位", dialog.text())
+        p.set_show_advice(False)                                # タブだけを隠す
+        self.assertIn("1位", dialog.outlook.text())
+        self.assertNotIn("1位", p.panel.outlook.text())
+        p.set_show_advice(True)
+        p.next_day()
+        self.assertIsNone(self.win.analysis)
+        self.assertIn("直近60本", p.panel.outlook.text())
+        chart.selection = (580, 690)                            # 最新の足を含まない
+        self.win.analyze_selection()
+        self.assertIsNone(self.win.analysis.forecast)
+        self.assertIn("直近60本", p.panel.outlook.text())
+
     def test_tab(self):
         d = walk(900)
         self.win.store.write_bars(TOYOTA.symbol, [

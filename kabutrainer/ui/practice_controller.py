@@ -13,6 +13,7 @@ from typing import List, Optional
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from .. import analysis as an
 from .. import outlook as ol
 from .. import indicators as ind
 from .. import jump as jp
@@ -78,6 +79,9 @@ class PracticeController(QtCore.QObject):
         p.outlook_days.setCurrentIndex(saved_days if saved_days >= 0 else p.outlook_days.findData(20))
         p.outlook_days.activated.connect(self._outlook_days_chosen)
         p.tabs.currentChanged.connect(lambda _: self.show_outlook())
+        p.outlook.linkActivated.connect(lambda _: self.toggle_outlook_more())
+        self.outlook_width = ol.BACK    # 形や流れを見る本数。最新の足を含む範囲を「分析」すると、その本数になる
+        self.outlook_more = False       # 見込みの低い進み方も出すか
         saved = str(window.settings.value("advice_levels", "1,2,3"))
         self.levels = {int(x) for x in saved.split(",") if x.strip() in ("1", "2", "3")} \
             if saved != "none" else set()
@@ -414,6 +418,8 @@ class PracticeController(QtCore.QObject):
 
     def forecast(self, data: Optional[ChartData], decimals: int) -> tuple:
         """選んだ手法の結果を練習パネルに出し、チャートに描く線とレンジを返す。data は練習日までの株価。"""
+        if data is not self.outlook_data[0]:
+            self.outlook_width = ol.BACK
         self.outlook_data = (data, decimals)
         self.show_outlook()
         label = self.panel.forecast
@@ -450,24 +456,42 @@ class PracticeController(QtCore.QObject):
         self.window.settings.setValue("outlook_days", self.panel.outlook_days.currentData())
         self.show_outlook()
 
-    def show_outlook(self) -> None:
-        """今後の見通し。計算が少し重いので、タブを開いているときだけ計算する。"""
-        panel = self.panel
-        if panel.tabs.currentWidget() is not panel.outlook_page:
-            return
+    def toggle_outlook_more(self) -> None:
+        self.outlook_more = not self.outlook_more
+        self.show_outlook()
+
+    def analyze_latest(self, first: int) -> an.Result:
+        """first 本目から最新の足までを「分析」する。見通しも同じ範囲で立て直し、両方を同じ内容にする。"""
+        data = self.outlook_data[0]
+        self.outlook_width = ol.span(first, len(data) - 1)
+        return ol.examine(data, len(data) - 1, self.outlook_width)
+
+    def outlook_html(self) -> str:
+        """見通しの文章。タブと「分析」の両方がこれを使う。"""
         data, decimals = self.outlook_data
-        days = panel.outlook_days.currentData()
+        days = self.panel.outlook_days.currentData()
+        # 手法の成績は株で集計したものなので、為替には出さない
+        symbol = self.window.current
+        stats = self.window.stats if symbol is not None and symbol.kind == "stock" else None
+        found = ol.evidence(data, stats, days, self.outlook_width) if self.outlook_more else []
+        return hr.words(ol.to_html(ol.read(data, days, self.outlook_width), found, data, decimals, days,
+                                   self.outlook_more), data.hourly)
+
+    def show_outlook(self) -> None:
+        """今後の見通し。計算が少し重いので、タブか「分析」で見ているときだけ計算する。"""
+        panel, dialog = self.panel, self.window.analysis
+        data = self.outlook_data[0]
+        tab = panel.tabs.currentWidget() is panel.outlook_page
+        text = ""
         if data is None or not len(data):
             text = "チャートに銘柄を出すと、今後の見通しがここに出ます。"
-        elif not self.show_advice:
-            text = "助言を隠しています。「助言を出す」か A キーで戻ります。"
-        else:
-            # 手法の成績は株で集計したものなので、為替には出さない
-            symbol = self.window.current
-            stats = self.window.stats if symbol is not None and symbol.kind == "stock" else None
-            text = hr.words(ol.to_html(ol.read(data, days), ol.evidence(data, stats, days), data, decimals, days),
-                            data.hourly)
-        panel.outlook.setText(text)
+        elif (tab and self.show_advice) or (dialog is not None and dialog.forecast is not None):
+            text = self.outlook_html()
+            if dialog is not None:
+                dialog.set_forecast(text)
+        if tab:
+            panel.outlook.setText(text if self.show_advice or data is None or not len(data)
+                                  else "助言を隠しています。「助言を出す」か A キーで戻ります。")
 
     def edit_techniques(self) -> None:
         chart = self.window.chart

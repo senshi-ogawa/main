@@ -1,6 +1,7 @@
 """「分析」の結果。選んだ項目の根拠を、チャートに線で示す。"""
 from __future__ import annotations
 
+import re
 from typing import Optional
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -17,19 +18,27 @@ ARROWS = {UP: ("↑ 上向き", "#d6303a"), DOWN: ("↓ 下向き", "#1f6fc4")}
 HOURLY_NOTE = "1時間足の範囲です。日足の手法を、1時間足の本数で当てはめています。過去の成績は日足だけを集計しているので、出していません。"
 
 
+PAST_NOTE = "最新の足を含まない範囲なので、過去の形の確認です。最後の足まで選ぶと、今後の見通しになります。"
+
+
 class AnalysisDialog(QtWidgets.QDialog):
+    """forecast が文章なら、今後の見通しを主に出し、その根拠になった手法を下に並べる。None なら過去の範囲の分析。"""
+    more = QtCore.Signal()
+
     def __init__(self, result: Result, title: str, chart, parent=None,
-                 stats: Optional[PatternStats] = None) -> None:
+                 stats: Optional[PatternStats] = None, forecast: Optional[str] = None) -> None:
         super().__init__(parent)
-        self.stats = stats
+        self.stats, self.forecast = stats, forecast
         self.result_data, self.title, self.chart = result, title, chart
         self.dates, self.hourly = chart.data.dates, chart.data.hourly
-        self.setWindowTitle("選んだ範囲の分析")
-        self.resize(540, 700)
+        self.setWindowTitle("選んだ範囲の分析" if forecast is None else "今後の見通し")
+        room = self.screen().availableGeometry().height() - 120
+        self.resize(560, 700 if forecast is None else max(600, min(900, room)))
         first, last = result.first, result.last
         head = QtWidgets.QLabel(
             f"<b>{title}</b><br>{full(self.dates[first])} 〜 {full(self.dates[last])}"
-            f"（{last - first + 1:,}本）<br>{summary(result)}")
+            f"（{last - first + 1:,}本）<br>"
+            + (f"{summary(result)}<br>{PAST_NOTE}" if forecast is None else ""))
         head.setWordWrap(True)
 
         self.tree = QtWidgets.QTreeWidget()
@@ -65,7 +74,7 @@ class AnalysisDialog(QtWidgets.QDialog):
         self.tree.expandAll()
         self.detail = QtWidgets.QLabel()
         self.detail.setWordWrap(True)
-        self.detail.setMinimumHeight(170)
+        self.detail.setMinimumHeight(170 if forecast is None else 90)
         self.detail.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop)
         self.detail.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
         note = QtWidgets.QLabel("<br>".join(([HOURLY_NOTE] if self.hourly else []) + result.notes + ([stats.note] if stats else []) + [NOTE]))
@@ -81,7 +90,23 @@ class AnalysisDialog(QtWidgets.QDialog):
         bottom.addWidget(close)
         layout = QtWidgets.QVBoxLayout(self)
         layout.addWidget(head)
-        layout.addWidget(self.tree, 1)
+        if forecast is None:
+            layout.addWidget(self.tree, 1)
+        else:
+            self.outlook = QtWidgets.QLabel()
+            self.outlook.setTextFormat(QtCore.Qt.TextFormat.RichText)
+            self.outlook.setWordWrap(True)
+            self.outlook.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop)
+            self.outlook.setContentsMargins(6, 6, 6, 6)
+            self.outlook.setStyleSheet("background:white; color:#222;")
+            self.outlook.linkActivated.connect(lambda _: self.more.emit())
+            around = QtWidgets.QScrollArea()
+            around.setWidgetResizable(True)
+            around.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            around.setWidget(self.outlook)
+            layout.addWidget(around, 5)
+            layout.addWidget(QtWidgets.QLabel("<b>根拠にした手法</b>（選ぶと、チャートに場所を示します）"))
+            layout.addWidget(self.tree, 2)
         layout.addWidget(self.detail)
         layout.addWidget(note)
         layout.addLayout(bottom)
@@ -106,8 +131,18 @@ class AnalysisDialog(QtWidgets.QDialog):
                             + (f"<br>{self.stats.sentence(f)}" if self.stats else ""))
         self.chart.show_hint(f.points, f.lines, f.name.split("（")[0])
 
+    def set_forecast(self, html: str) -> None:
+        if self.forecast is not None:
+            self.forecast = html
+            self.outlook.setText(html)
+
     def text(self) -> str:
-        return words(as_text(self.result_data, self.title, self.dates, self.stats), self.hourly)
+        plain = ""
+        if self.forecast:
+            page = QtGui.QTextDocument()
+            page.setHtml(re.sub(r"<p[^>]*><a .*?</p>", "", self.forecast))
+            plain = page.toPlainText() + "\n\n"
+        return plain + words(as_text(self.result_data, self.title, self.dates, self.stats), self.hourly)
 
     def _copy(self) -> None:
         QtWidgets.QApplication.clipboard().setText(self.text())

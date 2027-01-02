@@ -618,10 +618,16 @@ class MainWindow(QtWidgets.QMainWindow):
         if not self.chart.selection or not self.chart.data:
             return
         self.close_analysis()
-        result = analyze(self.chart.data, *self.chart.selection)
+        first, last = self.chart.selection
+        latest = last >= len(self.chart.data) - 1     # 最新の足を含むなら、今後の見通しと同じものを出す
+        result = self.practice.analyze_latest(first) if latest else analyze(self.chart.data, first, last)
         title = f"{self.current.code} {self.current.name}"
         dialog = self.analysis = AnalysisDialog(result, title, self.chart, self,
-                                                 None if self.chart.data.hourly else self.stats)
+                                                 None if self.chart.data.hourly else self.stats,
+                                                 forecast="" if latest else None)
+        dialog.more.connect(self.practice.toggle_outlook_more)
+        if latest:
+            self.practice.show_outlook()
         corner = self.mapToGlobal(QtCore.QPoint(self.width() - dialog.width() - 12, 90))
         dialog.move(corner)  # チャートが隠れないように右側へ
         dialog.show()
