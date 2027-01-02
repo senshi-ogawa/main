@@ -222,6 +222,60 @@ def _trend(close: np.ndarray, height: float) -> List[Finding]:
                     [(0, float(start)), (n - 1, float(start + move))])]
 
 
+# 終値の連続上昇・下落。7・9・13・20日は「節目の目安」として語られるが、特別に転換しやすいという根拠はない
+STREAK_MIN = 7
+MILESTONES = {
+    7: "短い日柄の目安としてよく挙げられる数です（はっきりした由来は確認できません）",
+    9: "一目均衡表の基本数値の一つで、転換線は9日間の高値と安値の中間です",
+    13: "フィボナッチ数列（1, 2, 3, 5, 8, 13, 21…）の数で、日柄の目安に使われます",
+    20: "およそ1か月の営業日数で、20日移動平均線やボリンジャーバンドの期間です",
+}
+# 取得済みの日本株 約3,100銘柄（1996〜2026年）で数えた、連続N日目から5日以内に
+# ふだんの値動きの2倍以上の逆行が出た割合。キーは「この日数以上」。None はふだんの日。
+STREAK_COUNTED = {
+    UP: {None: 22, 7: 27, 9: 29, 10: 30, 13: 34},
+    DOWN: {None: 24, 7: 34, 9: 36, 10: 38, 11: 41, 13: 35},
+}
+
+
+def streak_length(close: np.ndarray, last: int) -> Tuple[int, int]:
+    """last 本目で終わる、終値の連続上昇 (UP) か連続下落 (DOWN) の日数。横ばいの日で途切れる。"""
+    if last < 1:
+        return 0, FLAT
+    side = int(np.sign(close[last] - close[last - 1]))
+    if side == FLAT:
+        return 0, FLAT
+    n, i = 0, last
+    while i >= 1 and int(np.sign(close[i] - close[i - 1])) == side:
+        n, i = n + 1, i - 1
+    return n, side
+
+
+def _streak(d: ChartData, first: int, last: int) -> List[Finding]:
+    n, side = streak_length(d.close, last)
+    if n < STREAK_MIN:
+        return []
+    word = "上昇" if side > 0 else "下落"
+    mark = max(m for m in MILESTONES if m <= n)
+    at = n in MILESTONES
+    name = f"終値の連続{word} {n}日" + ("（節目の目安）" if at else "")
+    why = (f"{n}日は、{MILESTONES[n]}。" if at else
+           f"直前の節目の目安は{mark}日で、{MILESTONES[mark]}。")
+    counted = STREAK_COUNTED[side]
+    key = max((k for k in counted if k is not None and k <= n), default=None)
+    move = "押し目" if side > 0 else "戻り"
+    fact = ("ただし取得済みの日本株 約3,100銘柄で数えた結果、この日数だけが特別に転換しやすいという根拠は"
+            f"ありませんでした。連続が長いほど、一時的な{move}はなだらかに増えます（5日以内に大きめの{move}が出た割合："
+            f"ふだんの日{counted[None]}%、連続{key}日以上{counted[key]}%）。")
+    if n >= 20:
+        fact += "20日以上続いた例は20件未満で、数字では判断できません。"
+    start = max(first, last - n)
+    lo, hi = float(d.low[start:last + 1].min()), float(d.high[start:last + 1].max())
+    box = [(start - 0.5, lo), (start - 0.5, hi), (last + 0.5, hi), (last + 0.5, lo), (start - 0.5, lo)]
+    return [Finding(TREND, name, 55 + min(24, 3 * (n - STREAK_MIN)), -side, why + fact,
+                    "この先数日で逆向きの動きが出るかを確認。日数だけで天井・底と決めつけないこと。", box)]
+
+
 def _elliott(piv, close: np.ndarray) -> List[Finding]:
     """エリオット波動。折り返し（zigzag）を1通りに数え、今がどの波にいるかを見る。
 
@@ -679,7 +733,7 @@ def analyze(data: ChartData, first: int, last: int, lines: av.Lines = av.STANDAR
         notes.append("始値と終値がほぼ同じデータ（為替に多い）のため、ローソク足の形は調べていません。")
     else:
         found += _candles(d, recent, last)
-    found += _levels(d, first, last, height)
+    found += _levels(d, first, last, height) + _streak(d, first, last)
     found = [f for f in found if f.score >= SHOW]
     found.sort(key=lambda f: (CATEGORIES.index(f.category), -f.score))
     return Result(first, last, found, notes)
