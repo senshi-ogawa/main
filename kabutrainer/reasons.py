@@ -26,8 +26,10 @@ _TABLE: Tuple[Tuple[str, bool, str, str, str], ...] = (
     (lineup.STRONG, True, "この5本は、上げの方が大きい", "", ""),
     (lineup.WEAK, True, "", "この5本は、下げの方が大きい", ""),
     (lineup.MIXED, True, "", "", "この5本は、上げと下げが打ち消し合っている"),
-    (lineup.FLOW, False, "25日線が75日線の上にあり、大きな流れは上", "25日線が75日線の下にあり、大きな流れは下", ""),
-    (lineup.NEAR, True, "5日線が25日線の上にあり、目先は強い", "5日線が25日線の下にあり、目先は弱い", ""),
+    (lineup.FLOW, False, "", "", ""),
+    (lineup.NEAR, True, "", "", ""),      # 線の名前が要るので、読み方をそのまま使う
+    ("移動平均線の上抜け", False, "終値が平均線を上に抜けた", "", ""),
+    ("移動平均線の下抜け", False, "", "終値が平均線を下に抜けた", ""),
     ("ダブルボトム", False, "同じ安値で2回下げ止まった", "", ""),
     ("ダブルトップ", False, "", "同じ高値で2回止められた", ""),
     ("トリプルボトム", False, "同じ安値で3回下げ止まった", "", ""),
@@ -51,7 +53,7 @@ _TABLE: Tuple[Tuple[str, bool, str, str, str], ...] = (
     ("デッドクロス", False, "", "短い平均線が長い平均線を下に抜けた", ""),
     ("パーフェクトオーダー", False, "短期・中期・長期の平均線が上向きの順に並んでいる",
      "短期・中期・長期の平均線が下向きの順に並んでいる", ""),
-    ("移動平均線からの離れすぎ", True, "25日線から下に離れすぎ、戻りやすい", "25日線から上に離れすぎ、戻りやすい", ""),
+    ("移動平均線からの離れすぎ", True, "平均線から下に離れすぎ、戻りやすい", "平均線から上に離れすぎ、戻りやすい", ""),
     ("一目均衡表の三役", False, "値段が雲の上にあり、買いの条件がそろってきた", "値段が雲の下にあり、売りの条件がそろってきた", ""),
     ("RSIの", True, "売られすぎの水準で、反発しやすい", "買われすぎの水準で、一服しやすい", ""),
     ("弱気のダイバージェンス", True, "", "高値を更新したのに、勢いがついてきていない", ""),
@@ -124,7 +126,7 @@ def reasons(findings: Sequence[Finding]) -> List[Reason]:
         sums[t] += weight
         out.append(Reason(f.name, why or f.reading.split("。")[0], f.direction, near, weight, t))
     out = [r._replace(weight=r.weight * SHARES[r.tier] / max(1.0, sums[r.tier])) for r in out]
-    return sorted(out, key=lambda r: (r.tier, r.name not in lineup.NOW, -r.weight))   # 何日か前の形より、今の並びを先に
+    return sorted(out, key=lambda r: (r.tier, not r.name.startswith(lineup.NOW), -r.weight))   # 何日か前の形より、今の並びを先に
 
 
 def _total(items: Sequence[Reason], direction: int, near: bool) -> float:

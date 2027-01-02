@@ -14,8 +14,8 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import analysis as an
+from .. import averages as av
 from .. import outlook as ol
-from .. import indicators as ind
 from .. import jump as jp
 from .. import method as md
 from .. import method_text as mt
@@ -386,9 +386,10 @@ class PracticeController(QtCore.QObject):
                 after = ps.preview(s, order, self.order_mode, self.order_lots, *self.latest_price(), self.costs,
                                    self.order_credit)
             bars = self.bars(s)
-            close = np.array([b.close for b in bars[-25:]])
-            facts = [f"{n}日線より{'上' if close[-1] > line else '下' if close[-1] < line else '同じ'}"
-                     for n in (5, 25) if len(close) >= n for line in [ind.sma(close, n)[-1]]]
+            lines = [x for x in self.averages() if x.key]
+            close = np.array([b.close for b in bars[-max(x.reach for x in lines):]])
+            facts = [f"{x.label}より{'上' if close[-1] > line else '下' if close[-1] < line else '同じ'}"
+                     for x in lines for line in [x.values(close)[-1]] if np.isfinite(line)]
             if facts and self.show_advice:
                 note = f"参考：今日の終値は、{'、'.join(facts)}です。"
             now = stall.describe(stall.current(ChartData.from_bars(bars)), 3 if s.fx else 1)
@@ -464,7 +465,11 @@ class PracticeController(QtCore.QObject):
         """first 本目から最新の足までを「分析」する。見通しも同じ範囲で立て直し、両方を同じ内容にする。"""
         data = self.outlook_data[0]
         self.outlook_width = ol.span(first, len(data) - 1)
-        return ol.examine(data, len(data) - 1, self.outlook_width)
+        return ol.examine(data, len(data) - 1, self.outlook_width, self.averages())
+
+    def averages(self) -> av.Lines:
+        """分析と見通しに使う移動平均線。チャートに出ている線に合わせる。"""
+        return av.pick(self.window.chart.indicators)
 
     def outlook_html(self) -> str:
         """見通しの文章。タブと「分析」の両方がこれを使う。"""
@@ -473,9 +478,10 @@ class PracticeController(QtCore.QObject):
         # 手法の成績は株で集計したものなので、為替には出さない
         symbol = self.window.current
         stats = self.window.stats if symbol is not None and symbol.kind == "stock" else None
-        found = ol.evidence(data, stats, days, self.outlook_width) if self.outlook_more else []
-        return hr.words(ol.to_html(ol.read(data, days, self.outlook_width), found, data, decimals, days,
-                                   self.outlook_more), data.hourly)
+        lines = self.averages()
+        found = ol.evidence(data, stats, days, self.outlook_width, lines) if self.outlook_more else []
+        return hr.words(ol.to_html(ol.read(data, days, self.outlook_width, lines), found, data, decimals, days,
+                                   self.outlook_more, av.describe(lines, self.window.chart.indicators)), data.hourly)
 
     def show_outlook(self) -> None:
         """今後の見通し。計算が少し重いので、タブか「分析」で見ているときだけ計算する。"""

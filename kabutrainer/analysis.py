@@ -10,6 +10,7 @@ from typing import List, Sequence, Tuple
 
 import numpy as np
 
+from . import averages as av
 from . import indicators as ind
 from .chart_data import ChartData
 from .hourly import full, short as day_text
@@ -243,33 +244,39 @@ def _path(y: np.ndarray, start: int, last: int) -> List[Point]:
     return [(i, float(y[i])) for i in range(max(0, start), last + 1) if np.isfinite(y[i])]
 
 
-def _averages(d: ChartData, first: int, last: int) -> List[Finding]:
+def _averages(d: ChartData, first: int, last: int, lines: av.Lines) -> List[Finding]:
+    """lines は、短い順に2本か3本。"""
     out = []
     c = d.close
-    m5, m25, m75 = (ind.sma(c, n) for n in (5, 25, 75))
-    for short, long, label in ((m5, m25, "5日線と25日線"), (m25, m75, "25日線と75日線")):
+    values = [x.values(c) for x in lines]
+    for n in range(len(lines) - 1):
+        short, long, label = values[n], values[n + 1], f"{lines[n].label}と{lines[n + 1].label}"
         hit = _last_cross(short, long, first)
         if hit:
             i, side = hit
             out.append(Finding(
-                AVERAGE, f"{'ゴールデンクロス' if side > 0 else 'デッドクロス'}（{label}）",
+                AVERAGE, (("ゴールデンクロス" if side > 0 else "デッドクロス") if lines[n].key else
+                          f"移動平均線の{'上' if side > 0 else '下'}抜け") + f"（{label}）",
                 _recent(i, first, last), side,
                 f"{day_text(d.dates[i])} に短い線が長い線を{'上' if side > 0 else '下'}に抜けました。"
                 f"{'上げ' if side > 0 else '下げ'}への転換の目安とされます。",
                 "長い線の向きも同じか（逆向きなら、だましが多いとされます）。",
                 [(k, float(short[k])) for k in range(max(first, i - 8), min(last, i + 8) + 1)
                  if np.isfinite(short[k])]))
-    v5, v25, v75 = m5[last], m25[last], m75[last]
-    if np.isfinite(v75):
+    if len(lines) == 3 and np.isfinite(values[2][last]):
+        v5, v25, v75 = (m[last] for m in values)
+        extra = "" if lines == av.STANDARD else "、" + "・".join(x.label for x in lines)   # 成績の集計は STANDARD だけ
         for side in (1, -1):
             if side * v5 > side * v25 > side * v75:
-                slopes = [side * (m[last] - m[max(0, last - 5)]) > 0 for m in (m5, m25, m75)]
+                slopes = [side * (m[last] - m[max(0, last - 5)]) > 0 for m in values]
                 out.append(Finding(
-                    AVERAGE, "パーフェクトオーダー（上昇）" if side > 0 else "パーフェクトオーダー（下降）",
+                    AVERAGE, f"パーフェクトオーダー（{'上昇' if side > 0 else '下降'}{extra}）",
                     _score(0.55 + 0.15 * sum(slopes)), side,
                     "短期・中期・長期の移動平均線が順番に並び、流れがそろっている状態とされます。",
-                    f"3本のうち{sum(slopes)}本が同じ向きです。5日線が25日線に近づいてこないかを確認。",
-                    [], [_path(m, last - 20, last) for m in (m5, m25, m75)]))
+                    f"3本のうち{sum(slopes)}本が同じ向きです。{lines[0].label}が{lines[1].label}に近づいてこないかを確認。",
+                    [], [_path(m, last - 20, last) for m in values]))
+    base, m25 = lines[1], values[1]
+    v25 = m25[last]
     if np.isfinite(v25) and v25:
         gap = c[last] / v25 - 1
         past = (c[:last + 1] / m25[:last + 1] - 1)[-250:]
@@ -278,8 +285,8 @@ def _averages(d: ChartData, first: int, last: int) -> List[Finding]:
             rank = float((np.abs(past) < abs(gap)).mean())
             if rank >= 0.9:
                 out.append(Finding(
-                    AVERAGE, "移動平均線からの離れすぎ（乖離率）", _score(rank), DOWN if gap > 0 else UP,
-                    f"25日線から{gap:+.1%}離れ、この1年でも大きい方です。線に近づく動きが出やすいとされます。",
+                    AVERAGE, "移動平均線からの離れすぎ（乖離率" + ("）" if base == av.STANDARD[1] else f"、{base.label}）"), _score(rank), DOWN if gap > 0 else UP,
+                    f"{base.label}から{gap:+.1%}離れ、この1年でも大きい方です。線に近づく動きが出やすいとされます。",
                     "強い流れの中では、離れたまま進むこともあります。",
                     [(last, float(c[last])), (last, float(v25))], [_path(m25, last - 20, last)]))
     t, k, span_a, span_b, _ = ind.ichimoku(d.high, d.low, c, 9, 26, 52)
@@ -506,8 +513,8 @@ def _levels(d: ChartData, first: int, last: int, height: float) -> List[Finding]
     return out
 
 
-def analyze(data: ChartData, first: int, last: int) -> Result:
-    """data の first 本目から last 本目までを調べる。last より先のデータは使わない。"""
+def analyze(data: ChartData, first: int, last: int, lines: av.Lines = av.STANDARD) -> Result:
+    """data の first 本目から last 本目までを調べる。last より先のデータは使わない。lines は、見る移動平均線。"""
     first, last = max(0, first), min(last, len(data) - 1)
     d = ChartData(data.dates[:last + 1], *(getattr(data, k)[:last + 1]
                                           for k in ("open", "high", "low", "close", "volume")))
@@ -534,7 +541,7 @@ def analyze(data: ChartData, first: int, last: int) -> Result:
     recent = max(first, last - RECENT + 1)
     if recent > first:
         notes.append(f"ローソク足の形と線の交差は、選んだ期間の最後の{RECENT}本だけを調べています。")
-    found += _averages(d, recent, last) + _oscillators(d, first, last, piv, recent)
+    found += _averages(d, recent, last, lines) + _oscillators(d, first, last, piv, recent)
     bodies, spans = np.abs(close - d.open[first:]), high - low
     if float(np.median(bodies)) < 0.05 * float(np.median(spans)):
         notes.append("始値と終値がほぼ同じデータ（為替に多い）のため、ローソク足の形は調べていません。")

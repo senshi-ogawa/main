@@ -621,7 +621,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.close_analysis()
         first, last = self.chart.selection
         latest = last >= len(self.chart.data) - 1     # 最新の足を含むなら、今後の見通しと同じものを出す
-        result = self.practice.analyze_latest(first) if latest else analyze(self.chart.data, first, last)
+        result = self.practice.analyze_latest(first) if latest \
+            else analyze(self.chart.data, first, last, self.practice.averages())
         title = f"{self.current.code} {self.current.name}"
         dialog = self.analysis = AnalysisDialog(result, title, self.chart, self,
                                                  None if self.chart.data.hourly else self.stats,
@@ -801,7 +802,12 @@ class MainWindow(QtWidgets.QMainWindow):
             return ind.defaults()
 
     def set_indicators(self, items: List[ind.Indicator]) -> None:
+        before = self.practice.averages()
         self.chart.set_indicators(items)
+        if self.practice.averages() != before:    # 分析と見通しは、チャートの移動平均線で計算し直す
+            self.close_analysis()
+            self.practice.show_outlook()
+            self.practice._show_position()
         self.indicator_file.write_text(
             json.dumps([i.to_dict() for i in items], ensure_ascii=False, indent=1), encoding="utf-8")
         self._show_indicator_buttons()

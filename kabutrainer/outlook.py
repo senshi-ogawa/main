@@ -7,7 +7,7 @@
 重さ (reasons.SHARES) と増減の幅 (LIFT) はアプリが決めたもので、当たる割合から求めたものではない。
 そのため、同じ方法を過去で試した結果を必ず添える。
 
-並びの近さは、終値・5日・25日・75日線の間隔と傾き、最後の3本の足の動きとひげで比べる。値動きの大きさは、
+並びの近さは、終値と移動平均線（チャートに出ている期間。averages）の間隔と傾き、最後の3本の足の動きとひげで比べる。値動きの大きさは、
 その時々のふだんの揺れ（1本ごとの変化率のばらつき）で割り、荒い時期と静かな時期を比べられるようにする。
 """
 from __future__ import annotations
@@ -19,7 +19,7 @@ from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 
-from . import indicators as ind
+from . import averages as av
 from . import lineup
 from .analysis import DOWN, UP, Finding, Result, analyze
 from .chart_data import ChartData
@@ -81,7 +81,7 @@ class _Past(NamedTuple):
     usable: np.ndarray
 
 
-def _past(data: ChartData) -> Optional[_Past]:
+def _past(data: ChartData, lines: av.Lines = av.STANDARD) -> Optional[_Past]:
     n = len(data)
     if n <= BACK + 1:
         return None
@@ -92,10 +92,11 @@ def _past(data: ChartData) -> Optional[_Past]:
     sigma[BACK:] = sliding_window_view(step, BACK)[1:].std(axis=1)
     sigma[sigma < 1e-6] = np.nan
     with np.errstate(divide="ignore", invalid="ignore"):
-        m5, m25, m75 = (np.log(ind.sma(close, k)) for k in (5, 25, 75))
+        means = [np.log(x.values(data.close)) for x in lines if x.key]
         slope = np.full(n, np.nan)
-        slope[5:] = m25[5:] - m25[:-5]
-        columns = [(log - m5) / sigma, (m5 - m25) / (sigma * 3), (m25 - m75) / (sigma * 5), slope / sigma]
+        main = means[-2] if len(means) > 1 else means[0]
+        slope[5:] = main[5:] - main[:-5]
+        columns = [(a - b) / sigma for a, b in zip([log] + means, means)] + [slope / sigma]
         for k in range(3):
             move = np.full(n, np.nan)
             move[k:] = step[:n - k]
@@ -148,23 +149,23 @@ def _shares(kinds: np.ndarray) -> np.ndarray:
     return np.bincount(kinds, minlength=len(SCENARIOS))
 
 
-def examine(data: ChartData, now: int, width: int = BACK) -> Result:
+def examine(data: ChartData, now: int, width: int = BACK, lines: av.Lines = av.STANDARD) -> Result:
     """now の足での並び、節目、手法。核になるものから順に並べる。width は、形や流れを見る本数。
 
     集計 (pattern_stats) と同じく、指標に必要な分だけを切り出して調べ、位置は data の何本目かに直す。
     """
-    start = max(0, now - max(WIDEST, width))
+    start = max(0, now - max(WIDEST, width, max(x.reach for x in lines) + 260))   # 260 は、離れすぎを1年と比べる分
     part = ChartData(data.dates[start:now + 1],
                      *(getattr(data, k)[start:now + 1] for k in ("open", "high", "low", "close", "volume")))
-    result = analyze(part, len(part) - width, len(part) - 1)
-    lined = lineup.read(part)
+    result = analyze(part, len(part) - width, len(part) - 1, lines)
+    lined = lineup.read(part, lines)
     if any(f.name.startswith("パーフェクトオーダー") for f in result.findings):   # 同じ並びを2度数えない
-        lined = [f for f in lined if f.name not in (lineup.FLOW, lineup.NEAR)]
+        lined = [f for f in lined if not f.name.startswith((lineup.FLOW, lineup.NEAR))]
     found = lined + result.findings
     for f in found:
         f.points = [(i + start, v) for i, v in f.points]
         f.lines = [[(i + start, v) for i, v in line] for line in f.lines]
-    found.sort(key=lambda f: (tier(f), f.category, f.name not in lineup.NOW, -f.score))
+    found.sort(key=lambda f: (tier(f), f.category, not f.name.startswith(lineup.NOW), -f.score))
     return Result(max(0, now - width + 1), now, found, result.notes)
 
 
@@ -180,7 +181,8 @@ def _blend(counts: np.ndarray, base: np.ndarray, backed: Sequence[float]) -> np.
     return out / out.sum()
 
 
-def _trial(data: ChartData, past: _Past, kinds: np.ndarray, days: int, width: int) -> Trial:
+def _trial(data: ChartData, past: _Past, kinds: np.ndarray, days: int, width: int,
+           lines: av.Lines) -> Trial:
     """同じ方法を過去の日に当てはめ、1位のとおりになったかを数える。どの日も、その日までに分かっていた結果だけで選ぶ。"""
     known = np.flatnonzero(kinds >= 0)
     points = known[known >= BACK + 500]
@@ -189,7 +191,7 @@ def _trial(data: ChartData, past: _Past, kinds: np.ndarray, days: int, width: in
     total = np.cumsum(data.close)
     tries = hits = plain = 0
     for now in points[points % step == 0]:
-        key = (data.dates[0], data.dates[now], float(data.close[now]), float(total[now]), days, width)
+        key = (data.dates[0], data.dates[now], float(data.close[now]), float(total[now]), days, width, lines)
         if key in _tried:
             hit, usual = _tried[key]
             tries, hits, plain = tries + 1, hits + hit, plain + usual
@@ -199,7 +201,7 @@ def _trial(data: ChartData, past: _Past, kinds: np.ndarray, days: int, width: in
         if len(alike) < LEAST:
             continue
         base = _shares(kinds[rows]) / len(rows)
-        share = _blend(_shares(kinds[alike]), base, support(reasons(examine(data, int(now), width).findings)))
+        share = _blend(_shares(kinds[alike]), base, support(reasons(examine(data, int(now), width, lines).findings)))
         hit, usual = int(share.argmax() == kinds[now]), int(base.argmax() == kinds[now])
         if len(_tried) > 20_000:
             _tried.clear()
@@ -208,9 +210,9 @@ def _trial(data: ChartData, past: _Past, kinds: np.ndarray, days: int, width: in
     return Trial(tries, hits, plain)
 
 
-def read(data: ChartData, days: int, width: int = BACK) -> Optional[Outlook]:
+def read(data: ChartData, days: int, width: int = BACK, lines: av.Lines = av.STANDARD) -> Optional[Outlook]:
     """最後の足から days 本後までの見通し。width は、形や流れを見る本数。データが足りなければ None。"""
-    past = _past(data)
+    past = _past(data, lines)
     now = len(data) - 1
     if past is None or not past.usable[now]:
         return None
@@ -223,7 +225,7 @@ def read(data: ChartData, days: int, width: int = BACK) -> Optional[Outlook]:
     counts = _shares(kinds[alike])
     unit = past.sigma[now] * math.sqrt(days)
     out = []
-    used = reasons(examine(data, now, width).findings)
+    used = reasons(examine(data, now, width, lines).findings)
     stages = []
     for name, top in (("並びだけ", AVERAGES), ("節目も見ると", LEVELS), ("指標も見ると", OTHERS)):
         share = _blend(counts, base, support([r for r in used if r.tier <= top]))
@@ -235,11 +237,11 @@ def read(data: ChartData, days: int, width: int = BACK) -> Optional[Outlook]:
         price = float(data.close[now])
         out.append(Scenario(int(k), int(counts[k]), float(share[k]), float(base[k]),
                             price * math.exp(low * unit), price * math.exp(high * unit), backing(used, int(k))))
-    return Outlook(days, len(alike), out, _trial(data, past, kinds, days, width), used, stages, width)
+    return Outlook(days, len(alike), out, _trial(data, past, kinds, days, width, lines), used, stages, width)
 
 
 def evidence(data: ChartData, stats: Optional[PatternStats], days: int,
-             width: int = BACK) -> List[Tuple[str, float, float, int]]:
+             width: int = BACK, lines: av.Lines = av.STANDARD) -> List[Tuple[str, float, float, int]]:
     """今出ている手法のうち、全銘柄の過去で、いつもとはっきり差があったもの。
 
     (手法の名前, 上がっていた割合, いつもの割合, 回数)。差の大きい順。
@@ -247,7 +249,7 @@ def evidence(data: ChartData, stats: Optional[PatternStats], days: int,
     if stats is None or data.hourly:
         return []
     out = {}
-    for f in examine(data, len(data) - 1, width).findings:
+    for f in examine(data, len(data) - 1, width, lines).findings:
         s = stats.get(f, days)
         if s is not None and abs(s.hit(f.direction) - s.base(f.direction)) >= CLEAR * s.error:
             out[f.name] = (f.name, s.up, s.base_up, s.count)
@@ -274,14 +276,17 @@ def _scenario(n: int, s: Scenario, decimals: int) -> str:
 
 
 def to_html(look: Optional[Outlook], found: Sequence[Tuple[str, float, float, int]], data: ChartData,
-            decimals: int, days: int, more: bool = False) -> str:
-    """「今後の見通し」タブと、最新の足を含む「分析」に出す文章。more なら、見込みの低い進み方と成績も出す。"""
+            decimals: int, days: int, more: bool = False, averages: str = "") -> str:
+    """「今後の見通し」タブと、最新の足を含む「分析」に出す文章。more なら、見込みの低い進み方と成績も出す。averages は、使った移動平均線の説明。"""
     grey = "color:#777;"
     if look is None:
         return ("<p>過去の株価が足りないか、値動きがないため、見通しを出せません。<br>"
-                f"今と似た場面が{LEAST}回以上見つかると出ます。</p>")
+                f"今と似た場面が{LEAST}回以上見つかると出ます。長い移動平均線を使うほど、長い期間の株価が要ります。</p>"
+                + (f"<p>{escape(averages)}</p>" if averages else ""))
     t = look.trial
     html = f"<p style='margin:0 0 4px 0;'><b>{look.days}日後までの見通し</b>（形と流れは直近{look.width}本）"
+    if averages:
+        html += f"<br>{escape(averages)}"
     if t.tries >= 20:
         html += (f"<br>過去に1位のとおりになった割合：{t.hits / t.tries:.0%}"
                  f"（いつも多いものを選ぶだけなら{t.plain / t.tries:.0%}）")
