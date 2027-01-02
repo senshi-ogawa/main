@@ -8,3 +8,5 @@ __pycache__/
 /build/
 /dist/
 /check/
+# 利用者が読み込んだ手法（個人のもの。アプリには入れない）
+techniques*.json

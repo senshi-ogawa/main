@@ -12,12 +12,13 @@ from typing import Dict, List, NamedTuple, Sequence, Tuple
 
 from . import lineup
 from .analysis import AVERAGE, CANDLE, DOWN, FLAT, LEVEL, UP, Finding
+from .technique import MINE as OWN
 
 UPWARD, DIP, SIDE, SPIKE, DOWNWARD = range(5)   # outlook.SCENARIOS の番号
 
-CANDLES, AVERAGES, LEVELS, OTHERS = range(4)   # 見る順。初めの2つが核
-TIERS = ("ローソク足の並び", "移動平均線の並び", "節目", "その他の指標")
-SHARES = (0.3, 0.3, 0.2, 0.2)   # それぞれの重さの上限。核の2つで6割
+CANDLES, AVERAGES, LEVELS, OTHERS, MINE = range(5)   # 見る順。初めの2つが核
+TIERS = ("ローソク足の並び", "移動平均線の並び", "節目", "その他の指標", "登録した手法")
+SHARES = (0.3, 0.3, 0.2, 0.2, 0.2)   # それぞれの重さの上限。核の2つがいつも最も重い
 
 # (手法の名前の初め, 目先を見る手法か, 上向きの理由, 下向きの理由, どちらでもないときの理由)
 _TABLE: Tuple[Tuple[str, bool, str, str, str], ...] = (
@@ -98,6 +99,8 @@ def _row(name: str):
 
 
 def tier(f: Finding) -> int:
+    if f.category == OWN:
+        return MINE
     if f.category == CANDLE:
         return CANDLES
     if f.category == AVERAGE and not f.name.startswith("一目"):
@@ -120,6 +123,8 @@ def reasons(findings: Sequence[Finding]) -> List[Reason]:
         why = row[{UP: 2, DOWN: 3, FLAT: 4}[f.direction]] if row else ""
         if f.name in (lineup.ABOVE, lineup.BELOW):      # 回数と値段が要るので、読み方をそのまま使う
             near, why = True, f.reading.rstrip("。").replace(f"{f.name} ", "", 1)
+        if f.category == OWN:                           # 読み込んだ手法は、technique.findings が決めた見方を使う
+            near, why = bool(getattr(f, "near", False)), f.reading.rstrip("。")
         group = (f.category, f.direction, near)
         seen[group] = seen.get(group, 0) + 1
         weight, t = f.score / 100 / seen[group], tier(f)
@@ -155,7 +160,7 @@ def backing(items: Sequence[Reason], kind: int) -> List[Reason]:
 
     if kind in (UPWARD, DOWNWARD):
         side = UP if kind == UPWARD else DOWN
-        most = (1, 2, 1, 2)
+        most = (1, 2, 1, 2, 2)
         return [r for t, n in enumerate(most) for r in
                 [r for r in items if r.direction == side and r.tier == t][:n]]
     if kind in (DIP, SPIKE):      # 流れと目先の両方がそろって、初めて根拠になる

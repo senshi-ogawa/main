@@ -465,7 +465,11 @@ class PracticeController(QtCore.QObject):
         """first 本目から最新の足までを「分析」する。見通しも同じ範囲で立て直し、両方を同じ内容にする。"""
         data = self.outlook_data[0]
         self.outlook_width = ol.span(first, len(data) - 1)
-        return ol.examine(data, len(data) - 1, self.outlook_width, self.averages())
+        return ol.examine(data, len(data) - 1, self.outlook_width, self.averages(), self.own_techniques())
+
+    def own_techniques(self) -> list:
+        """見通しの根拠に加える、読み込んだ手法。「手法を選ぶ・読み込む」で選んでいるものだけ。"""
+        return [t for t in self.library.active() if t.own]
 
     def averages(self) -> av.Lines:
         """分析と見通しに使う移動平均線。チャートに出ている線に合わせる。"""
@@ -478,9 +482,9 @@ class PracticeController(QtCore.QObject):
         # 手法の成績は株で集計したものなので、為替には出さない
         symbol = self.window.current
         stats = self.window.stats if symbol is not None and symbol.kind == "stock" else None
-        lines = self.averages()
-        found = ol.evidence(data, stats, days, self.outlook_width, lines) if self.outlook_more else []
-        return hr.words(ol.to_html(ol.read(data, days, self.outlook_width, lines), found, data, decimals, days,
+        lines, own = self.averages(), self.own_techniques()
+        found = ol.evidence(data, stats, days, self.outlook_width, lines, own) if self.outlook_more else []
+        return hr.words(ol.to_html(ol.read(data, days, self.outlook_width, lines, own), found, data, decimals, days,
                                    self.outlook_more, av.describe(lines, self.window.chart.indicators)), data.hourly)
 
     def show_outlook(self) -> None:
@@ -502,7 +506,7 @@ class PracticeController(QtCore.QObject):
     def edit_techniques(self) -> None:
         chart = self.window.chart
         dialog = TechniqueDialog(self.library, lambda t: tq.check(t, chart.data, chart.decimals), self.window)
-        dialog.changed.connect(self.show_forecast)
+        dialog.changed.connect(self.show_forecast)   # 見通しも、読み込んだ手法で立て直す
         dialog.exec()
 
     def _show_methods(self) -> None:
