@@ -94,7 +94,13 @@ class Technique:
                 words = text(x, "text", 500, True)
                 for part, _percent in PLACE.findall(words):
                     parse(part)
-                out.advice.append({"when": formula(x, "when") if x.get("when") not in (None, "") else "1", "text": words})
+                item = {"when": formula(x, "when") if x.get("when") not in (None, "") else "1", "text": words}
+                side = x.get("direction")
+                if side not in (None, ""):
+                    if side not in ("up", "down"):
+                        raise FormulaError("「direction」は up（上向き）か down（下向き）で書きます")
+                    item["direction"] = side
+                out.advice.append(item)
             if not (out.lines or out.ranges or out.advice):
                 raise FormulaError("「lines」「ranges」「advice」のどれかが必要です")
         except FormulaError as e:
@@ -296,7 +302,7 @@ def request(material: str) -> str:
 - name 名前、category 分類（{' / '.join(CATEGORIES)}、ほかの名前も可）、summary 考え方、reading 見方、caution 気をつけること、source 出典
 - lines: チャートに横線で出す節目。label と price（式）と level（重要度。1 重要、2 普通、3 参考。よく意識される長い期間の節目ほど 1 に近くする）
 - ranges: 予想レンジ。label、low と high（式）、days（何日後の範囲か。整数）
-- advice: 条件が成り立つ日に出す助言。when（式。いつも出すなら "1"）と text。text の中の {{式}} は価格、{{式:%}} は割合に置き換わります
+- advice: 条件が成り立つ日に出す助言。when（式。いつも出すなら "1"）と text。text の中の {{式}} は価格、{{式:%}} は割合に置き換わります。上がりやすい場面の助言なら direction に "up"、下がりやすい場面なら "down" を書くと、「今後の見通し」の根拠になります（どちらでもなければ書きません）
 - lines、ranges、advice は、必要なものだけでかまいません。計算できない考え方だけの手法は、advice に確かめることを書いてください。
 
 ## 使える値と関数（1日ごとの株価で計算します）
@@ -532,3 +538,103 @@ BUILT_IN = [
                    ("abs(close / avg(close, 25) - 1) >= 0.1", "終値が25日線から {close / avg(close, 25) - 1:%} 離れています。離れすぎると、線に近づく動きが出やすくなります。")]),
 ]
 DEFAULT = ("levels", "history")
+
+
+# --- 今後の見通しの根拠 ---
+
+MINE = "登録した手法"   # 見通しの根拠にするときの分類
+_UP_WORDS = ("上昇", "上向き", "上がりやすい", "上げやすい", "反発", "下げ止ま", "押し目買い", "買い場", "買いのサイン", "強気")
+_DOWN_WORDS = ("下落", "下向き", "下がりやすい", "下げやすい", "反落", "上げ止ま", "頭打ち", "戻り売り", "売り場", "売りのサイン", "弱気")
+_SIDE = {"up": 1, "down": -1, "上": 1, "下": -1}
+_LINE_SCORE = {1: 80, 2: 65, 3: 50}
+
+
+def _side(item: dict, words: str) -> int:
+    """助言が上向きか下向きか。direction があればそれを使い、なければ文の言葉から読む。分からなければ 0。"""
+    given = item.get("direction")
+    if isinstance(given, str) and given.strip() in _SIDE:
+        return _SIDE[given.strip()]
+    up, down = any(w in words for w in _UP_WORDS), any(w in words for w in _DOWN_WORDS)
+    return 1 if up and not down else -1 if down and not up else 0
+
+
+def findings(techniques: Sequence[Technique], data: ChartData) -> List:
+    """読み込んだ手法を、見通しの根拠（analysis.Finding）にする。最後の足の時点だけを使う。
+
+    - 節目の線：終値で抜けたら抜けた向き。抜けていなければ、1日の平均の値幅より近い線を、止められやすい側と見る。
+    - 予想レンジ：範囲の真ん中が今の値段よりはっきり上か下か。
+    - 助言：出ている日だけ。文から上向きか下向きかが分かるもの（または direction を書いたもの）。
+    1つの手法から、線・レンジ・助言のそれぞれで、いちばん強い根拠を1つずつ出す。
+    """
+    from .analysis import Finding  # analysis は重いので、使うときに読む
+
+    out: List = []
+    if len(data) < 2:
+        return out
+    market = Market(data)
+    close, before = float(data.close[-1]), float(data.close[-2])
+    size = float((data.high[-14:] - data.low[-14:]).mean())
+    if not size > 0:
+        return out
+    last = len(data) - 1
+    for t in techniques:
+        best = None
+        for x in t.lines:
+            p = evaluate(x["price"], market)
+            if not p > 0:
+                continue
+            level = x.get("level", 2)
+            mark = [[(max(0, last - 20), p), (last, p)]]
+            if before < p <= close or before > p >= close:
+                side = 1 if close >= p else -1
+                score = _LINE_SCORE[level] + 10
+                why = f"終値が{x['label']} {p:,.5g} を{'上に抜けた' if side > 0 else '下に割った'}"
+                near = False
+            elif abs(p - close) < size:
+                side = -1 if p > close else 1
+                score = int(_LINE_SCORE[level] * (1 - 0.5 * abs(p - close) / size))
+                why = f"{'上' if p > close else '下'}の{x['label']} {p:,.5g} が近く、" \
+                      f"{'上げが止まりやすい' if p > close else '下げが止まりやすい'}"
+                near = True
+            else:
+                continue
+            if best is None or score > best[0]:
+                best = (score, side, why, near, mark)
+        if best:
+            score, side, why, near, mark = best
+            out.append(Finding(MINE, f"{t.name}（節目）", score, side, why + "。",
+                               "終値が線の向こう側で続くかを確認。", [], mark))
+            out[-1].near = near
+        best = None
+        for x in t.ranges:
+            a, b = evaluate(x["low"], market), evaluate(x["high"], market)
+            if not (a == a and b == b) or max(a, b) <= 0 or a == b:
+                continue
+            low, high = min(a, b), max(a, b)
+            lean = ((low + high) / 2 - close) / ((high - low) / 2)
+            side = 1 if lean > 0.2 else -1 if lean < -0.2 else 0
+            score = int(min(80, 50 + 40 * abs(lean))) if side else 50
+            why = (f"{x['days']}日後の範囲 {low:,.5g}〜{high:,.5g} は、"
+                   + ("今より上に寄っている" if side > 0 else "今より下に寄っている" if side < 0 else "今の値段を中心にしている"))
+            if best is None or score > best[0]:
+                best = (score, side, why, x["days"] <= 5)
+        if best:
+            score, side, why, near = best
+            out.append(Finding(MINE, f"{t.name}（予想レンジ）", score, side, why + "。", "範囲の端に近づいたときの動きを確認。"))
+            out[-1].near = near
+        for x in t.advice:
+            when = evaluate(x["when"], market)
+            words = fill(x["text"], market, 2 if close < 1000 else 0) if when == when and when else None
+            side = _side(x, words or "")
+            if words and side:
+                short = words.split("。")[0]
+                out.append(Finding(MINE, f"{t.name}（助言）", 60, side,
+                                   (short if len(short) <= 60 else short[:59] + "…") + "。", "助言の条件が続くかを確認。"))
+                out[-1].near = True
+                break
+    return out
+
+
+def signature(techniques: Sequence[Technique]) -> str:
+    """手法の中身を表す文字。中身が変われば変わる。"""
+    return json.dumps([t.to_dict() for t in techniques], ensure_ascii=False, sort_keys=True)
