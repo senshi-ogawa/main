@@ -61,6 +61,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.auto_refresh = auto_refresh  # 開いた銘柄が古ければ、その銘柄だけ取得する
         self.symbols: List[Symbol] = []
         self.current: Optional[Symbol] = None
+        self._wanted: Optional[Symbol] = None  # 練習を離れてよいか尋ねてから開く銘柄
         self.process: Optional[QtCore.QProcess] = None   # 全銘柄の更新
         self.refresher: Optional[QtCore.QProcess] = None  # 開いた銘柄の更新
         self._refreshed: set[str] = set()
@@ -899,8 +900,29 @@ class MainWindow(QtWidgets.QMainWindow):
             self.list.scrollTo(index)
 
     def _row_changed(self, index: QtCore.QModelIndex, _previous=None) -> None:
-        if index.isValid() and self.model.items[index.row()] != self.current:
-            self._show(self.model.items[index.row()])
+        if not index.isValid() or self.model.items[index.row()] == self.current:
+            return
+        symbol = self.model.items[index.row()]
+        session = self.practice.session
+        if session is None or session.symbol == symbol.symbol:
+            self._show(symbol)
+            return
+        # 練習の損益や助言は練習中の銘柄のものなので、チャートだけを別の銘柄にはしない。
+        # 一覧の操作が終わってから尋ねる
+        self._wanted = symbol
+        QtCore.QTimer.singleShot(0, self._switch_symbol)
+
+    def _switch_symbol(self) -> None:
+        """練習を開いたまま別の銘柄を選んだとき。練習を離れてよければ切り替え、だめなら選択を戻す。"""
+        symbol, self._wanted = self._wanted, None
+        if symbol is None:
+            return
+        if self.documents.leave_for(symbol):
+            self.chart.setFocus()
+        elif self.current in self.model.items:
+            self._select_row(self.model.items.index(self.current))
+        else:
+            self.list.setCurrentIndex(QtCore.QModelIndex())
 
     def _show(self, symbol: Symbol, keep_width: bool = False) -> None:
         self.current = symbol

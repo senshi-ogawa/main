@@ -312,6 +312,47 @@ class PracticeFiles(QtCore.QObject):
             p.end()
         self._reset()
 
+    def ask_leave(self, symbol) -> str:
+        """練習中に別の銘柄を選んだとき。"end" 終了、"pause" 中断、"" 練習を続ける。"""
+        p = self.practice
+        s = p.session
+        box = QtWidgets.QMessageBox(self.window)
+        box.setIcon(QtWidgets.QMessageBox.Icon.Question)
+        box.setWindowTitle("銘柄の切り替え")
+        box.setText(f"{s.code} {s.name} の練習中です。\n練習を終了して、{symbol.code} {symbol.name} を表示しますか？")
+        held = "保有が残っているので、終了すると今の終値での損益を記録します。\n" if s.account(p.costs).lots else ""
+        box.setInformativeText(f"{held}中断した練習は、「練習」タブの「取引の一覧」から続けられます。")
+        role = QtWidgets.QMessageBox.ButtonRole
+        end = box.addButton("終了して切り替える", role.AcceptRole)
+        pause = box.addButton("中断して切り替える", role.AcceptRole)
+        stay = box.addButton("練習を続ける", role.RejectRole)
+        box.setDefaultButton(stay)
+        box.setEscapeButton(stay)
+        box.exec()
+        return {end: "end", pause: "pause"}.get(box.clickedButton(), "")
+
+    def leave_for(self, symbol) -> bool:
+        """開いている練習を離れて symbol を表示する。練習を続けるなら、何も変えずに False。
+
+        練習の記録は取引の一覧に、図形は銘柄ごとに残る。終わった練習を見ているだけなら、尋ねずに閉じる。
+        """
+        p = self.practice
+        choice = self.ask_leave(symbol) if p.active else "pause"
+        if not choice:
+            return False
+        dirty = self.dirty
+        if self.document and dirty and not self._settle("今の練習には、保存していない変更があります。保存しますか？"):
+            return False
+        if choice == "end":
+            p.end()
+        self._set_document(None)  # 次の練習で、このファイルを上書きしないように
+        self.window.chart.release()
+        self.window.current = symbol
+        p.close_session()
+        if not dirty:
+            self.mark_clean()
+        return True
+
     # --- 新しく始める・呼び出す ---
 
     def _backup(self) -> None:
@@ -374,7 +415,10 @@ class PracticeFiles(QtCore.QObject):
         symbol = next((s for s in w.symbols if s.symbol == view.get("symbol")), None)
         if view.get("interval") in hr.NAMES and view["interval"] != w.interval:
             w.set_interval(view["interval"])
-        if symbol is not None and symbol != w.current:
+        other = p.session is not None and view.get("symbol") not in (None, "", p.session.symbol)
+        if other:       # 前の版で、練習と違う銘柄を表示して保存したファイル。練習の銘柄を出す
+            view = {**view, "range": None, "pinned": ""}
+        elif symbol is not None and symbol != w.current:
             w._show(symbol)
             if symbol in w.model.items:
                 w._select_row(w.model.items.index(symbol))
