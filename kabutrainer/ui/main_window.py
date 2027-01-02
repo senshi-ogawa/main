@@ -84,7 +84,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.setWindowTitle(APP_TITLE)
         self.resize(1360, 860)
-        self.setMinimumHeight(710)           # 操作の箱に、建玉が収まる高さ
+        self.setMinimumSize(900, 710)        # 操作の箱に、建玉が収まる高さ
 
         saved = self.settings.value("interval")
         self.interval = saved if saved in hr.NAMES else hr.DAY  # チャートに出す足
@@ -99,6 +99,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._build_symbol_dock()
         self._build_practice_dock()
         self.status = QtWidgets.QLabel()
+        self.status.setMinimumWidth(1)       # 長い知らせで、窓の幅を押し広げない
         self.statusBar().addWidget(self.status, 1)
         self.progress = QtWidgets.QProgressBar()
         self.progress.setFixedWidth(180)
@@ -460,7 +461,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self.chart.clear_shapes()
 
     def _build_center(self) -> None:
-        periods = QtWidgets.QHBoxLayout()
+        bar = FlowBox()                      # 文字が大きいときは折り返す
+        bar.flow.setContentsMargins(0, 0, 0, 0)
+        periods = bar.flow
         self.interval_buttons = {}
         group = QtWidgets.QButtonGroup(self)
         for key, name in hr.NAMES.items():
@@ -475,7 +478,9 @@ class MainWindow(QtWidgets.QMainWindow):
             periods.addWidget(button)
             self.interval_buttons[key] = button
         self.interval_buttons[hr.HOUR].setToolTip("1時間に1本の足。まだ取得していない銘柄は、その銘柄の分だけを取得します。")
-        periods.addSpacing(16)
+        space = QtWidgets.QWidget()
+        space.setFixedSize(8, 1)
+        periods.addWidget(space)
         self.period_buttons = {}
         for name in PERIODS:
             button = QtWidgets.QToolButton()
@@ -484,7 +489,6 @@ class MainWindow(QtWidgets.QMainWindow):
             button.clicked.connect(lambda _=False, n=name: self.chart.show_period(n))
             periods.addWidget(button)
             self.period_buttons[name] = button
-        periods.addStretch(1)
         main = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(main)
         # スクロールバーの分だけ上下の余白を詰め、操作の箱に建玉が全部入る高さを残す
@@ -494,7 +498,7 @@ class MainWindow(QtWidgets.QMainWindow):
         layout.addWidget(self.chart, 1)
         self.time_bar = TimeBar(self.chart)
         layout.addWidget(self.time_bar)
-        layout.addLayout(periods)
+        layout.addWidget(bar)
         self.setCentralWidget(main)
 
     # --- チャートの上の操作ボタンと右クリックメニュー ---
@@ -721,7 +725,6 @@ class MainWindow(QtWidgets.QMainWindow):
         around.setWidgetResizable(True)
         around.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
         around.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
-        around.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         around.setWidget(self.practice.panel)
         self.practice_dock.setWidget(around)
         self.addDockWidget(QtCore.Qt.DockWidgetArea.RightDockWidgetArea, self.practice_dock)
