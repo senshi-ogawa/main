@@ -11,6 +11,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
+import pyqtgraph as pg
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from kabutrainer import chart_data as cd
@@ -186,7 +187,7 @@ class TestWindow(unittest.TestCase):
 
     def test_indicator_buttons_show_and_hide(self):
         buttons, chart = self.win.indicator_buttons, self.win.chart
-        self.assertEqual([k for k, b in buttons.items() if b.isChecked()], ["volume"])
+        self.assertEqual([k for k, b in buttons.items() if b.isChecked()], ["zigzag", "volume"])
         for key in ("ichimoku", "macd", "rsi"):
             buttons[key].click()
             self.assertTrue(buttons[key].isChecked())
@@ -199,6 +200,18 @@ class TestWindow(unittest.TestCase):
         self.assertEqual(chart.indicators[-1].title, "RSI（9）")
         self.win.set_indicators(ind.defaults())
         self.assertFalse(buttons["macd"].isChecked())
+
+    def test_zigzag_marks_turns_and_open_leg(self):
+        chart = self.win.chart
+        self.assertIn("zigzag", [i.key for i in chart.indicators])
+        rng = np.random.default_rng(5)
+        c = 1000 * np.exp(np.cumsum(rng.normal(0, 0.03, 300)))
+        dates = [D(2024, 1, 1) + dt.timedelta(days=n) for n in range(300)]
+        chart.set_data(cd.ChartData(dates, c, c * 1.01, c * 0.99, c, np.ones(300)))
+        texts = [x.textItem.toPlainText() for x in chart.panes[0].plot.items if isinstance(x, pg.TextItem)]
+        self.assertTrue(any(t.startswith("山 ") for t in texts) and any(t.startswith("谷 ") for t in texts))
+        self.assertEqual(sum("未確定" in t for t in texts), 1)
+        self.assertIn("ジグザグ", chart.info.text())
 
     def test_every_indicator_is_in_one_group(self):
         keys = [k for _, _, group in ind.GROUPS for k in group]

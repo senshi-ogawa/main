@@ -23,7 +23,6 @@ MAX_TEXT = 400     # 式の長さの上限
 SIDE = 5           # 両側がこの日数だけ低い (高い) 足を、山 (谷) とみなす
 LOOK = 250         # 節目や窓を探す日数
 TOUCHES = 3        # この回数以上止められた価格を節目とする
-TURN = 3.0         # 平均の値幅のこの倍だけ戻ったら、波の折り返しとする
 NONE = float("nan")
 
 
@@ -53,24 +52,11 @@ class Market:
         return self.keep(("atr", n), lambda: ind.sma(np.maximum(d.high, before) - np.minimum(d.low, before), n))
 
     def swings(self) -> List[Tuple[int, float, int]]:
-        """波の折り返し (わかった日, 価格, 山 1 / 谷 -1)。後の株価で変わらない。"""
+        """ジグザグの決まった頂点 (決まった日, 価格, 山 1 / 谷 -1)。後の株価で変わらない。チャートのジグザグと同じ。"""
         def make():
-            d, atr, out = self.data, self.atr(20), []
-            way = 0  # 今の波の向き。まだ決まっていなければ 0
-            top = low = None
-            for i in range(len(d)):
-                if not np.isfinite(atr[i]):
-                    continue
-                h, l, need = d.high[i], d.low[i], atr[i] * TURN
-                top = h if top is None else max(top, h)
-                low = l if low is None else min(low, l)
-                if way >= 0 and top - d.close[i] >= need:
-                    out.append((i, float(top), 1))
-                    way, low = -1, l
-                elif way <= 0 and d.close[i] - low >= need:
-                    out.append((i, float(low), -1))
-                    way, top = 1, h
-            return out
+            d = self.data
+            turns, _ = ind.zigzag_turns(d.high, d.low, ind.ZIGZAG_PERCENT)
+            return [(t.found, t.price, t.kind) for t in turns]
         return self.keep(("swings",), make)
 
     def pivots(self) -> List[Tuple[int, float]]:
@@ -249,7 +235,7 @@ avg(close, 25) / ema(close, 25) / stdev(close, 20) … 単純移動平均 / 指�
 rsi(14) / atr(14) … RSI / 1日の平均の値幅
 volatility(20) … 1日の変化率の標準偏差（0.02 は 2%）
 change_quantile(5, 0.1, 500) … 過去500日で、5日後までの変化率を小さい順に並べたときの10%の位置
-swing(1), swing(2), … 波の折り返しの価格。1が最も新しく、山と谷が交互に並ぶ
+swing(1), swing(2), … ジグザグ（5%）で決まった山と谷の価格。1が最も新しく、山と谷が交互に並ぶ
 resist(1) / support(1) … 終値より上 / 下で、過去1年に3回以上止められた、1番目に近い価格
 gap_above(1) / gap_below(1) … 終値より上 / 下で、まだ埋まっていない窓が埋まる価格
 round_above(1) / round_below(1) … 終値より上 / 下の、きりのよい価格

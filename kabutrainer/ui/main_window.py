@@ -819,9 +819,15 @@ class MainWindow(QtWidgets.QMainWindow):
     def _load_indicators(self) -> List[ind.Indicator]:
         try:
             saved = json.loads(self.indicator_file.read_text(encoding="utf-8"))
-            return [ind.Indicator.from_dict(d) for d in saved]
+            items = [ind.Indicator.from_dict(d) for d in saved]
         except (OSError, ValueError, KeyError, TypeError):
             return ind.defaults()
+        if not self.settings.value("zigzag_added", False, type=bool):   # 前の版から使っている人にも、1回だけ出す
+            self.settings.setValue("zigzag_added", True)
+            if not any(i.key == "zigzag" for i in items):
+                items.insert(next((n for n, i in enumerate(items) if i.spec.place == ind.PANE), len(items)),
+                             ind.Indicator.new("zigzag"))
+        return items
 
     def set_indicators(self, items: List[ind.Indicator]) -> None:
         before = self.practice.averages()
@@ -967,6 +973,7 @@ class MainWindow(QtWidgets.QMainWindow):
             t for t in (symbol.code, symbol.name, symbol.market, symbol.sector) if t))
         decimals = price_decimals(symbol, float(data.close[-1])) if data else 1
         self.chart.advice_lines, self.chart.advice_ranges = self.practice.forecast(data, decimals)
+        self.chart.advice_zigzag = self.practice.wants_zigzag()
         if data:
             self.chart.set_data(data, decimals, keep_width)
         else:

@@ -453,6 +453,11 @@ class PracticeController(QtCore.QObject):
     def show_forecast(self) -> None:
         chart = self.window.chart
         chart.set_advice(*self.forecast(chart.data, chart.decimals))
+        chart.set_advice_zigzag(self.wants_zigzag())
+
+    def wants_zigzag(self) -> bool:
+        """ジグザグの手法を選んでいれば、チャートにジグザグを描く。"""
+        return self.show_advice and any(t.id == "zigzag" or "ジグザグ" in t.name for t in self.library.active())
 
     # --- 今後の見通し ---
 
