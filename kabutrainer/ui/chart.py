@@ -1118,8 +1118,8 @@ class ChartView(QtWidgets.QWidget):
         if self.selection_label:
             self.selection_label.hide()
 
-    def show_hint(self, points: list, lines: list, name: str = "") -> None:
-        """分析で見つけた形 (折れ線) と補助線 (点線) を、明るい色で目立たせる。前の線は消す。"""
+    def show_hint(self, points: list, lines: list, name: str = "", note: str = "") -> None:
+        """分析で見つけた形 (折れ線) と補助線 (点線) を、明るい色で目立たせる。前の線は消す。note は名札の下に添える HTML。"""
         self.clear_hint()
         where = [x for x, _ in points] or [x for line in lines for x, _ in line]
         if not where:
@@ -1144,8 +1144,18 @@ class ChartView(QtWidgets.QWidget):
                 self._add_hint(pg.PlotDataItem(x, y, pen=p, symbol="o" if one else None, symbolSize=24,
                                                symbolPen=p, symbolBrush=None), z)
         if name:
-            label = pg.TextItem(name, color="w", fill=pg.mkBrush(HINT_COLOR), anchor=(0.5, 0))
-            label.setPos((left + right) / 2, self.price.viewRange()[1][1])
+            middle = (left + right) / 2
+            (x0, x1), (bottom, top) = self.price.viewRange()
+            if note:  # 名札の下に、白地で定義を添える。長いので折り返し、画面の端では内側に寄せる
+                # 上の端には選んだ本数の札が出るので、重ならないように下の端に置く
+                label = pg.TextItem(
+                    html=f"<div style='background:{HINT_COLOR}; color:white;'>{name}</div><div>{note}</div>",
+                    fill=pg.mkBrush("#ffffff"), border=pg.mkPen(HINT_COLOR),
+                    anchor=(min(1.0, max(0.0, (middle - x0) / (x1 - x0))), 1))
+                label.setTextWidth(260)
+            else:
+                label = pg.TextItem(name, color="w", fill=pg.mkBrush(HINT_COLOR), anchor=(0.5, 0))
+            label.setPos(middle, bottom if note else top)
             self._add_hint(label, 22)
 
     def _add_hint(self, item, z: int) -> None:

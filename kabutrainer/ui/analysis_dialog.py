@@ -2,14 +2,18 @@
 from __future__ import annotations
 
 import re
+import sys
 from typing import Optional
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from ..analysis import DOWN, MATCH, NOTE, UP, Result, as_text, summary
+from ..analysis import (DEFINITION_COLOR, DOWN, MATCH, NOTE, UP, Result, as_text, definition, definition_html,
+                        summary)
 from ..hourly import full, words
 from ..pattern_stats import PatternStats
+from ..technique import MINE
 from . import fonts
+from .technique_dialog import OWN_COLOR, OWN_TITLE
 
 ROLE = QtCore.Qt.ItemDataRole.UserRole
 ARROWS = {UP: ("↑ 上向き", "#d6303a"), DOWN: ("↓ 下向き", "#1f6fc4")}
@@ -21,6 +25,16 @@ HOURLY_NOTE = "1時間足の範囲です。日足の手法を、1時間足の本
 PAST_NOTE = "最新の足を含まない範囲なので、過去の形の確認です。最後の足まで選ぶと、今後の見通しになります。"
 
 
+def keep_in_front(window: QtWidgets.QWidget) -> None:
+    """開いたままチャートを操作できる別の窓を、アプリの画面より常に手前に出す。表示する前に呼ぶ。
+
+    Windows では、親のある窓はもともと親より手前に出る。Mac では、チャートを押すと後ろに隠れるので、
+    道具の窓 (Tool) にする。ほかのアプリの上にはかぶさらず、ほかのアプリを使っている間は隠れる。
+    """
+    if sys.platform == "darwin":
+        window.setWindowFlag(QtCore.Qt.WindowType.Tool, True)
+
+
 class AnalysisDialog(QtWidgets.QDialog):
     """forecast が文章なら、今後の見通しを主に出し、その根拠になった手法を下に並べる。None なら過去の範囲の分析。"""
     more = QtCore.Signal()
@@ -28,6 +42,7 @@ class AnalysisDialog(QtWidgets.QDialog):
     def __init__(self, result: Result, title: str, chart, parent=None,
                  stats: Optional[PatternStats] = None, forecast: Optional[str] = None) -> None:
         super().__init__(parent)
+        keep_in_front(self)
         self.stats, self.forecast = stats, forecast
         self.result_data, self.title, self.chart = result, title, chart
         self.dates, self.hourly = chart.data.dates, chart.data.hourly
@@ -54,11 +69,14 @@ class AnalysisDialog(QtWidgets.QDialog):
         firsts = []
         for n, f in enumerate(result.findings):
             if f.category not in groups:
-                group = groups[f.category] = QtWidgets.QTreeWidgetItem([f.category])
+                mine = f.category == MINE
+                group = groups[f.category] = QtWidgets.QTreeWidgetItem([OWN_TITLE if mine else f.category])
                 group.setFlags(QtCore.Qt.ItemFlag.ItemIsEnabled)
                 font = group.font(0)
                 font.setBold(True)
                 group.setFont(0, font)
+                if mine:
+                    group.setForeground(0, QtGui.QBrush(QtGui.QColor(OWN_COLOR)))
                 self.tree.addTopLevelItem(group)
             arrow, color = ARROWS.get(f.direction, ("― 中立", "#555555"))
             item = QtWidgets.QTreeWidgetItem([f.name, f"{f.score}%", arrow, self._record(f)])
@@ -70,6 +88,15 @@ class AnalysisDialog(QtWidgets.QDialog):
                 font.setBold(True)
                 item.setFont(1, font)
             groups[f.category].addChild(item)
+            if definition(f.name):   # すぐ下の行に、法則の定義を赤い太字で出す
+                rule = QtWidgets.QTreeWidgetItem(item, [definition(f.name)])
+                rule.setFirstColumnSpanned(True)
+                rule.setData(0, ROLE, n)
+                rule.setToolTip(0, definition(f.name))
+                rule.setForeground(0, QtGui.QBrush(QtGui.QColor(DEFINITION_COLOR)))
+                font = rule.font(0)
+                font.setBold(True)
+                rule.setFont(0, font)
             firsts.append(item)
         self.tree.expandAll()
         self.detail = QtWidgets.QLabel()
@@ -126,10 +153,10 @@ class AnalysisDialog(QtWidgets.QDialog):
         if n is None:
             return
         f = self.result_data.findings[n]
-        self.detail.setText(f"<b>{f.name}</b>（{f.grade}、近さ {f.score}%）<br>{words(f.reading, self.hourly)}"
+        self.detail.setText(f"<b>{f.name}</b>（{f.grade}、近さ {f.score}%）{definition_html(f.name)}<br>{words(f.reading, self.hourly)}"
                             f"<br><b>確かめる点：</b>{words(f.check, self.hourly)}"
                             + (f"<br>{self.stats.sentence(f)}" if self.stats else ""))
-        self.chart.show_hint(f.points, f.lines, f.name.split("（")[0])
+        self.chart.show_hint(f.points, f.lines, f.name.split("（")[0], definition_html(f.name))
 
     def set_forecast(self, html: str) -> None:
         if self.forecast is not None:

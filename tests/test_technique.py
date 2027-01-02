@@ -245,12 +245,17 @@ class TestTechniqueScreen(TestPracticeScreen):
         p.toggle_advice()
         self.assertEqual(len(chart.advice_lines), before)
         self.assertEqual([x[0] for x in chart.advice_lines if "三日高値" in x[1]], [202])   # 次の日の値に変わる
+        tops = [dialog.tree.topLevelItem(i).text(0) for i in range(dialog.tree.topLevelItemCount())]
+        self.assertEqual(tops, ["自分で登録した手法（1件）", f"アプリに入っている手法（{len(tq.BUILT_IN)}件）"])
+        own = dialog.tree.topLevelItem(0).child(0).child(0)
+        self.assertEqual(own.data(0, QtCore.Qt.ItemDataRole.UserRole).name, "三日の高値")   # 自分の手法は内蔵と分かれる
         dialog.search.setText("三日")
         self.assertEqual(dialog.tree.topLevelItemCount(), 1)
         self.assertTrue(dialog.delete.isEnabled())
         dialog.remove(dialog.current)
         self.assertNotIn("三日高値", text())
         dialog.search.clear()
+        self.assertIn("まだありません", dialog.tree.topLevelItem(0).child(0).text(0))   # 空でも自分の欄は出す
         self.assertFalse(dialog.delete.isEnabled())                           # 最初からある手法は消せない
         self.assertTrue(json.loads(dialog.edit_text())["name"].endswith("（自分用）"))
 

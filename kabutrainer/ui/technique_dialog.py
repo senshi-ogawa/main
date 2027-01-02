@@ -5,13 +5,17 @@ import json
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import technique as tq
 from ..formula import FormulaError
 
 ROLE = QtCore.Qt.ItemDataRole.UserRole
 CHECKED, UNCHECKED = QtCore.Qt.CheckState.Checked, QtCore.Qt.CheckState.Unchecked
+OWN_TITLE = "自分で登録した手法"
+BUILT_TITLE = "アプリに入っている手法"
+OWN_COLOR = "#2e7d32"
+EMPTY_HINT = "まだありません。「手法を読み込む…」で、自分の手法を足せます。"
 
 
 def _button(text: str, slot: Callable) -> QtWidgets.QPushButton:
@@ -162,28 +166,48 @@ class TechniqueDialog(QtWidgets.QDialog):
         self.fill()
 
     def fill(self, select: str = "") -> None:
+        """自分で登録した手法と、アプリに入っている手法を分けて並べる。それぞれの中は種類ごと。"""
         select = select or (self.current.id if self.current else "")
         words = self.search.text().lower().split()
         self.tree.blockSignals(True)
         self.tree.clear()
-        groups = {}
-        for t in self.library.all():
-            text = " ".join((t.name, t.category, t.summary, t.source)).lower()
-            on = t.id in self.library.chosen
-            if not all(w in text for w in words) or (self.only.isChecked() and not on):
+        first = None
+        for own, title in ((True, OWN_TITLE), (False, BUILT_TITLE)):
+            every = [t for t in self.library.all() if t.own == own]
+            shown = [t for t in every if self._wanted(t, words)]
+            if not shown and (words or self.only.isChecked() or not own):
                 continue
-            if t.category not in groups:
-                groups[t.category] = QtWidgets.QTreeWidgetItem(self.tree, [t.category])
-                groups[t.category].setExpanded(True)
-            item = QtWidgets.QTreeWidgetItem(groups[t.category], [t.name + ("　（読み込んだ手法）" if t.own else "")])
-            item.setData(0, ROLE, t)
-            item.setCheckState(0, CHECKED if on else UNCHECKED)
-            if t.id == select:
-                self.tree.setCurrentItem(item)
-        if self.tree.currentItem() is None and groups:
-            self.tree.setCurrentItem(next(iter(groups.values())).child(0))
+            section = QtWidgets.QTreeWidgetItem(self.tree, [f"{title}（{len(every)}件）"])
+            section.setFlags(QtCore.Qt.ItemFlag.ItemIsEnabled)
+            font = section.font(0)
+            font.setBold(True)
+            section.setFont(0, font)
+            section.setForeground(0, QtGui.QBrush(QtGui.QColor(OWN_COLOR if own else "#444444")))
+            section.setExpanded(True)
+            if not every:
+                hint = QtWidgets.QTreeWidgetItem(section, [EMPTY_HINT])
+                hint.setFlags(QtCore.Qt.ItemFlag.ItemIsEnabled)
+                hint.setForeground(0, QtGui.QBrush(QtGui.QColor("#777777")))
+                continue
+            groups = {}
+            for t in shown:
+                if t.category not in groups:
+                    groups[t.category] = QtWidgets.QTreeWidgetItem(section, [t.category])
+                    groups[t.category].setExpanded(True)
+                item = QtWidgets.QTreeWidgetItem(groups[t.category], [t.name])
+                item.setData(0, ROLE, t)
+                item.setCheckState(0, CHECKED if t.id in self.library.chosen else UNCHECKED)
+                first = first or item
+                if t.id == select:
+                    self.tree.setCurrentItem(item)
+        if self.tree.currentItem() is None and first is not None:
+            self.tree.setCurrentItem(first)
         self.tree.blockSignals(False)
         self._show()
+
+    def _wanted(self, t: tq.Technique, words: List[str]) -> bool:
+        text = " ".join((t.name, t.category, t.summary, t.source)).lower()
+        return all(w in text for w in words) and (not self.only.isChecked() or t.id in self.library.chosen)
 
     @property
     def current(self) -> Optional[tq.Technique]:
@@ -192,11 +216,15 @@ class TechniqueDialog(QtWidgets.QDialog):
 
     def _show(self) -> None:
         t = self.current
-        self.detail.setHtml(tq.describe(t) + f"<p style='color:#555;'>{tq.escape(self.check(t))}</p>" if t else "")
+        badge = (f"<p style='color:{OWN_COLOR};'><b>{OWN_TITLE}</b></p>" if t and t.own
+                 else f"<p style='color:#666;'>{BUILT_TITLE}</p>")
+        self.detail.setHtml(badge + tq.describe(t) + f"<p style='color:#555;'>{tq.escape(self.check(t))}</p>" if t else "")
         self.edit.setEnabled(t is not None)
         self.edit.setText("編集…" if t is None or t.own else "複製して編集…")
         self.delete.setEnabled(t is not None and t.own)
-        self.count.setText(f"全部で{len(self.library.all())}件、表示中は{len(self.library.active())}件")
+        own = len(self.library.own)
+        self.count.setText(f"自分で登録した手法 {own}件、アプリに入っている手法 {len(self.library.all()) - own}件"
+                           f"（表示中は{len(self.library.active())}件）")
 
     def _checked(self, item: QtWidgets.QTreeWidgetItem, _column: int) -> None:
         t = item.data(0, ROLE)

@@ -125,6 +125,23 @@ class TestCreditScreen(TestPracticeScreen):
         self.assertEqual(a.lots, [])
         self.assertGreater(a.interest, 0)
 
+    def test_decide_buttons_are_colored(self):
+        self.start()
+        box = self.win.action_box
+        box.buttons["sell"].click()
+        box.choices["new"].click()                                # 信用で新規に売る
+        self.assertIn("#1f6fc4", box.choices["ok"].styleSheet())  # 売りは青
+        box.buttons["buy"].click()
+        box.choices["new"].click()
+        self.assertIn("#d6303a", box.choices["ok"].styleSheet())  # 買いは赤
+        box.open("reserve")
+        box.kind.setCurrentIndex(2)                               # 指値で売る
+        self.assertIn("#1f6fc4", box.choices["place"].styleSheet())
+        self.win.action_box.grab().save("/tmp/shot_reserve.png")
+        box.buttons["sell"].click()
+        box.choices["new"].click()
+        box.grab().save("/tmp/shot_sell.png")
+
     def test_reserve_form_offers_credit(self):
         self.start()
         practice, box = self.win.practice, self.win.action_box
