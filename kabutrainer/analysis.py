@@ -222,6 +222,79 @@ def _trend(close: np.ndarray, height: float) -> List[Finding]:
                     [(0, float(start)), (n - 1, float(start + move))])]
 
 
+def _elliott(piv, close: np.ndarray) -> List[Finding]:
+    """エリオット波動。折り返し（zigzag）を1通りに数え、今がどの波にいるかを見る。
+
+    守る決まり：第2波は第1波の始まりを割らない、第3波は1・3・5波で最も短くない、第4波は第1波の高値（安値）に
+    入り込まない。近さは、よく言われる比率（第2波は半分から6割ほど戻す、第3波は第1波の1.618倍ほど、
+    第4波は4割ほど戻す）にどれだけ近いか。最後の折り返しはまだ確定していないので、数え方は後で変わることがある。
+    """
+    best, rank = None, None
+    for s in (1, -1):        # 下げの波は、上下を裏返して同じ式で調べる
+        up = s > 0
+        p = [(i, s * v, s * k) for i, v, k in piv]
+        word, back = ("上げ", "下げ") if up else ("下げ", "上げ")
+
+        def legs(w):
+            return [abs(w[k + 1][1] - w[k][1]) for k in range(len(w) - 1)]
+
+        def near(x, goal, wide):
+            return max(0.0, 1 - abs(x - goal) / wide)
+
+        # 今いる波（最後の折り返し＝今の波の先端）ごとに、必要な折り返しの数
+        for count in (9, 6, 5, 4, 3):
+            if len(p) < count:
+                continue
+            w = p[-count:]
+            if w[0][2] != -1:
+                continue
+            impulse = w[:6] if count >= 6 else w
+            L = legs(impulse)
+            if not all(L) or impulse[2][1] <= impulse[0][1]:        # 第2波が始まりを割った
+                continue
+            fit = [near(L[1] / L[0], 0.55, 0.45)]
+            if count >= 4:
+                if impulse[3][1] <= impulse[1][1]:
+                    continue
+                fit.append(near(L[2] / L[0], 1.618, 1.2))
+            if count >= 5:
+                if impulse[4][1] <= impulse[1][1]:                  # 第4波が第1波に入り込んだ
+                    continue
+                fit.append(near(L[3] / L[2], 0.382, 0.4))
+            if count >= 6:
+                if impulse[5][1] <= impulse[3][1] or L[2] < min(L[0], L[4]):   # 第3波が最も短い
+                    continue
+            if count == 9:                       # 5つの波の後の A-B-C。B は第5波の先端を超えない
+                a, b = w[6], w[7]
+                if not (b[1] < impulse[5][1] and w[8][1] < b[1] and a[1] < impulse[5][1]):
+                    continue
+            score = _score(0.55 + 0.45 * sum(fit) / len(fit))
+            if count == 3:                       # 第2波だけでは、まだ形になっていない。よく言われる戻しの幅のときだけ
+                if not 0.382 <= L[1] / L[0] <= 0.786:
+                    continue
+                score = min(score, 60)
+            name, side, reading = {
+                3: (f"エリオット波動（{word}の第2波）", s,
+                    f"{word}の第1波の後の戻り（第2波）にいる数え方です。第1波の始まりを割らなければ、次は最も伸びやすい第3波とされます。"),
+                4: (f"エリオット波動（{word}の第3波）", s,
+                    f"{word}の第3波の途中にいる数え方です。第3波は最も長く強い波になりやすいとされます。"),
+                5: (f"エリオット波動（{word}の第4波）", s,
+                    f"{word}の第4波の戻りにいる数え方です。第1波の先端を割らなければ、最後の第5波が来やすいとされます。"),
+                6: (f"エリオット波動（{word}の第5波）", -s,
+                    f"{word}の5つの波がそろい、第5波の途中か終わりにいる数え方です。この後は3つの波の{back}（A-B-C）が来やすいとされます。"),
+                9: (f"エリオット波動（{word}の後のC波）", s,
+                    f"{word}の5つの波の後の、{back}の修正（A-B-C）の最後の波にいる数え方です。C波が終わると、元の流れに戻りやすいとされます。"),
+            }[count]
+            f = Finding(TREND, name, score, UP if side > 0 else DOWN, reading,
+                        f"数え方は1通りではありません。{'第1波の始まり' if count <= 5 else '第5波の先端'}"
+                        f"（{s * (w[0][1] if count <= 5 else impulse[5][1]):,.5g}）を{'割る' if up == (count <= 5) else '超える'}と、この数え方は崩れます。",
+                        [(i, s * v) for i, v, _ in w])
+            # 上げと下げの数え方は1つにしぼる。波を多く数えられたもの、次に近いものを選ぶ
+            if rank is None or (count >= 4, f.score) > rank:
+                best, rank = f, (count >= 4, f.score)
+    return [best] if best else []
+
+
 # --- 指標 ---
 
 def _last_cross(a: np.ndarray, b: np.ndarray, first: int):
@@ -303,6 +376,64 @@ def _averages(d: ChartData, first: int, last: int, lines: av.Lines) -> List[Find
                     f"転換線と基準線、雲、遅行スパンの3条件のうち{sum(hits)}つがそろっています。",
                     "3つそろうと、流れがはっきりしたサインとされます。",
                     [], [_path(t, last - 25, last), _path(k, last - 25, last)]))
+    return out
+
+
+GRANVILLE = "グランビルの法則"
+
+
+def _granville(d: ChartData, first: int, last: int, base: av.Average) -> List[Finding]:
+    """グランビルの法則。中くらいの移動平均線（ふつうは25日線）の向きと、終値の位置から、買い4つ・売り4つを見る。
+
+    ①線が横ばいか逆向きから向きを変えた後に、終値が線を抜けた。②線と同じ向きの中で、終値がいったん線の逆側に出て戻った。
+    ③線と同じ向きの中で、終値が線に近づいたが抜けずに離れた。④線と逆向きに、終値が線から大きく離れた（戻りやすい）。
+    """
+    c, m = d.close, base.values(d.close)
+    if last < 30 or not np.isfinite(m[last - 25:last + 1]).all():
+        return []
+    size = float(np.mean(d.high[last - 13:last + 1] - d.low[last - 13:last + 1]))
+    if size <= 0:
+        return []
+    slope = (m[last] - m[last - 5]) / size            # 5本の傾きを、1日の値幅で割る
+    before = (m[last - 10] - m[last - 20]) / size
+    turn = 1 if slope > 0.3 else -1 if slope < -0.3 else 0
+    side_now = int(np.sign(c[last] - m[last]))
+    out = []
+    label = base.label
+
+    def add(rule: int, side: int, score: float, reading: str, check: str, start: int):
+        mark = "①②③④"[rule - 1]
+        out.append(Finding(AVERAGE, f"{GRANVILLE} {'買い' if side > 0 else '売り'}{mark}（{label}）", _score(score),
+                           side, reading, check, _path(c, start, last), [_path(m, start, last)]))
+
+    recent = max(first, last - 5)
+    hit = _last_cross(c, m, recent)
+    for s in (1, -1):
+        w, ww = ("上", "下") if s > 0 else ("下", "上")
+        if hit and hit[1] == s and s * slope >= 0 and s * before <= 0.3:          # ①
+            add(1, s, 0.6 + 0.1 * min(4, abs(slope)), f"横ばいか{ww}向きだった{label}が{w}向きに変わるところで、終値が線を{w}に抜けました。"
+                f"{'買い' if s > 0 else '売り'}の最初の合図とされます。", f"{label}の向きが{w}向きで続くかを確認。", hit[0] - 5)
+        elif s * turn > 0 and side_now == s:
+            crossed = [k for k in range(max(first, last - 8), last) if np.sign(c[k] - m[k]) == -s]
+            if crossed and hit is not None and hit[1] == s:                        # ②
+                add(2, s, 0.7 + 0.05 * min(4, abs(slope)), f"{w}向きの{label}を終値がいったん{ww}に抜け、また{w}に戻りました。"
+                    f"{'押し目買い' if s > 0 else '戻り売り'}の合図とされます。", f"終値が{label}の{w}側にとどまるかを確認。", crossed[0] - 3)
+            elif not crossed:
+                gaps = s * (c[last - 8:last + 1] - m[last - 8:last + 1]) / size
+                k = int(np.argmin(gaps))
+                if gaps[k] < 0.7 and k < 8 and gaps[-1] > gaps[k] + 0.3:            # ③
+                    add(3, s, 0.65 + 0.2 * (1 - max(0.0, gaps[k]) / 0.7), f"{w}向きの{label}に終値が近づきましたが、抜けずにまた離れました。"
+                        f"{'押し目買い' if s > 0 else '戻り売り'}の合図とされます。", f"{label}を終値で抜けないかを確認。", last - 10)
+    gap = (c[last] - m[last]) / size
+    past = ((c - m) / size)[max(0, last - 250):last + 1]
+    past = past[np.isfinite(past)]
+    if len(past) >= 60 and turn and np.sign(gap) == turn:     # 線と同じ向きに、行きすぎた
+        rank = float((np.abs(past) < abs(gap)).mean())
+        if rank >= 0.85:                                                           # ④
+            w = "上" if turn > 0 else "下"
+            add(4, -turn, rank, f"{w}向きの{label}から、終値が{w}に大きく離れました。"
+                f"線に近づく{'反落' if turn > 0 else '反発'}が出やすいとされます（流れに逆らうので短い売買向き）。",
+                "流れそのものは変わっていないので、戻りきらずにそのまま進むこともあります。", last - 10)
     return out
 
 
@@ -532,7 +663,7 @@ def analyze(data: ChartData, first: int, last: int, lines: av.Lines = av.STANDAR
         # 三角形などは先の方ほど振れが小さいので、細かい折り返しまで拾う
         fine = zigzag(high, low, max(0.12 * height, 1.2 * float(np.median(high - low))))
         forms = _reversals(piv, close, height) + _channels(fine, n, height) + _saucer(close, height)
-        for f in forms + _trend(close, height):
+        for f in forms + _trend(close, height) + _elliott(fine, close):
             f.points = [(i + first, v) for i, v in f.points]
             f.lines = [[(i + first, v) for i, v in line] for line in f.lines]
             found.append(f)
@@ -542,6 +673,7 @@ def analyze(data: ChartData, first: int, last: int, lines: av.Lines = av.STANDAR
     if recent > first:
         notes.append(f"ローソク足の形と線の交差は、選んだ期間の最後の{RECENT}本だけを調べています。")
     found += _averages(d, recent, last, lines) + _oscillators(d, first, last, piv, recent)
+    found += _granville(d, first, last, lines[1] if len(lines) > 1 else lines[0])
     bodies, spans = np.abs(close - d.open[first:]), high - low
     if float(np.median(bodies)) < 0.05 * float(np.median(spans)):
         notes.append("始値と終値がほぼ同じデータ（為替に多い）のため、ローソク足の形は調べていません。")
