@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+from html import escape
 from dataclasses import asdict
 from pathlib import Path
 from typing import List, Optional
@@ -57,6 +58,9 @@ class PracticeController(QtCore.QObject):
         self.method_days: dict = {}  # 日ごとの、手法の型と違うところ
         self.rule_mode = "表示"
         self.session: Optional[pr.Session] = self.files.current()
+        if self.session is not None and self.trouble(self.session):
+            self.session = None     # 株価がなくなった練習では開けない。記録は「取引の一覧」に残る
+        self.save_failed = False
         self.order_side = 0  # +1 買い / -1 売り
         self.memo_mode = "全文"
         self.order_lots: Optional[list] = None  # 決済する建玉の指定。None は古い順
@@ -74,8 +78,8 @@ class PracticeController(QtCore.QObject):
         p.techniques.clicked.connect(self.edit_techniques)
         p.advice3.clicked.connect(self.toggle_advice)
         self.outlook_data: tuple = (None, 1)  # 今後の見通しに使う株価（練習日まで）と、小数の桁
-        saved_days = p.outlook_days.findData(int(window.settings.value("outlook_days", 20))
-                                             if str(window.settings.value("outlook_days", 20)).isdigit() else 20)
+        wanted = str(window.settings.value("outlook_days", 20))
+        saved_days = next((i for i in range(p.outlook_days.count()) if str(p.outlook_days.itemData(i)) == wanted), -1)
         p.outlook_days.setCurrentIndex(saved_days if saved_days >= 0 else p.outlook_days.findData(20))
         p.outlook_days.activated.connect(self._outlook_days_chosen)
         p.tabs.currentChanged.connect(lambda _: self.show_outlook())
@@ -131,6 +135,22 @@ class PracticeController(QtCore.QObject):
         end = session.current_date if upto else None
         return self.store.hours(session.symbol, end=end) if session.hourly else self.store.bars(session.symbol, end=end)
 
+    def trouble(self, session: pr.Session) -> str:
+        """この取引を開けない理由。開けるなら空。"""
+        try:
+            bars = self.bars(session)
+        except (KeyError, ValueError, TypeError, AttributeError):    # 銘柄がないか、記録の日付がおかしい
+            bars = []
+        if not bars or all(s.symbol != session.symbol for s in self.store.symbols(active_only=False)):
+            return (f"{session.code} {session.name} の{'1時間足' if session.hourly else '株価'}データがありません。"
+                    "「株価データの更新」で" + ("「1時間足も取得する」に印を付けて" if session.hourly else "")
+                    + "取得してから開いてください。")
+        try:
+            self.rate(bars[-1].date, symbol=session.symbol)
+        except ValueError as e:
+            return str(e)
+        return ""
+
     @property
     def hourly(self) -> bool:
         return self.session is not None and self.session.hourly
@@ -162,6 +182,51 @@ class PracticeController(QtCore.QObject):
             raise ValueError("円に換算するためのドル円のデータがありません。")
         return bars[-1].open if opening else bars[-1].close
 
+    def match_split(self) -> str:
+        """記録した後に株式分割で株価が直されていたら、練習の株数と値段も合わせる。利用者への知らせを返す。"""
+        s = self.session
+        if not self.active or s.fx:
+            return ""
+
+        def bar(date: str):
+            day = hr.parse(date)
+            try:
+                found = self.store.hours(s.symbol, day, day) if s.hourly else self.store.bars(s.symbol, day, day)
+            except KeyError:
+                return None
+            return found[0] if found else None
+
+        times = s.split_since(bar)
+        if times is not None:
+            try:
+                self.files.keep_copy(s, "before-split")
+            except OSError:
+                return ""       # 元の記録を残せないうちは、変えない
+            s.split(times)
+            self.clear_order()
+        now = bar(s.current)
+        basis = [s.current, now.close] if now else []
+        if basis and (times is not None or not s.basis):
+            s.basis = basis
+            self.save(s)
+        if times is None:
+            return ""
+        return (f"{s.code} {s.name} は、株式分割（または併合）で過去の株価が直されました。\n"
+                f"練習の株数を{float(times):g}倍に、買値や予約注文の値段を{float(1 / times):.4g}倍に合わせました。損益は変わりません。\n"
+                "チャートに描いた線は、前の値段のままです。必要なら描き直してください。")
+
+    def save(self, session: pr.Session) -> None:
+        """練習を記録する。書き込めないときは知らせて、練習は続けられるようにする。"""
+        try:
+            self.files.save(session)
+        except OSError as e:
+            if not self.save_failed:     # 1日進めるたびに窓を出さない
+                self.save_failed = True
+                self.warn(f"練習の記録を保存できませんでした。このまま閉じると、ここから先の練習は残りません。\n"
+                          f"ディスクの空きと、次のフォルダに書き込めるかを確かめてください。\n{self.files.folder}\n{e}")
+            return
+        self.save_failed = False
+
     # --- 操作 ---
 
     def start(self, date: dt.date, amount: float, keep_width: bool = False) -> None:
@@ -185,17 +250,25 @@ class PracticeController(QtCore.QObject):
         self.rate(first.date, symbol=symbol.symbol)
         day = first.date.isoformat()
         session = pr.Session(symbol.symbol, symbol.code, symbol.name, symbol.kind, symbol.unit,
-                             start=day, current=day, method=self.book.method, interval=interval)
+                             start=day, current=day, method=self.book.method, interval=interval,
+                             basis=[day, first.close])
         session.deposit(amount)
-        self.files.save(session)
+        self.save(session)
         self._open(session, keep_width)
 
     def _open(self, session: Optional[pr.Session], keep_width: bool = False) -> None:
+        trouble = self.trouble(session) if session is not None else ""
+        if trouble:
+            self.warn(trouble)
+            return
         documents = getattr(self.window, "documents", None)     # 起動の途中ではまだない
         if documents and self.session and (session is None or session.id != self.session.id):
             documents.detach()
         self.session = session
-        self.files.set_current(session)
+        try:
+            self.files.set_current(session)
+        except OSError:
+            pass        # 書き込めないことは、記録を保存するときに知らせる
         if session is not None:
             self.window.use_interval(session.interval)
         self.order_side, self.order_lots, self.order_mode = 0, None, ""
@@ -530,7 +603,7 @@ class PracticeController(QtCore.QObject):
         self.book.method = key
         if self.session is not None:
             self.session.method = key
-            self.files.save(self.session)
+            self.save(self.session)
         self.save_book()
 
     def edit_methods(self) -> None:
@@ -594,7 +667,7 @@ class PracticeController(QtCore.QObject):
         day = self.session.advance(bars, self.order_side * qty, self.panel.memo.text(),
                                    self.costs, self.rate, self.order_lots, self.order_mode, self.order_credit)
         if save:  # 日付ジャンプでは、最後に1回だけ保存する
-            self.files.save(self.session)
+            self.save(self.session)
         self.order_side, self.order_lots, self.order_mode, self.order_credit = 0, None, "", False
         self.panel.quantity.setValue(0)
         self.panel.memo.clear()
@@ -664,7 +737,7 @@ class PracticeController(QtCore.QObject):
         if not self.active:
             raise ValueError("練習を始めてください。")
         r = self.session.place(side * qty, kind, price, mode, self.costs, self.panel.memo.text(), credit)
-        self.files.save(self.session)
+        self.save(self.session)
         self.window.status.setText(f"予約しました: {self.reserve_label(r)}")
         self.show_reserves()
 
@@ -676,7 +749,7 @@ class PracticeController(QtCore.QObject):
         except ValueError as e:
             self.warn(str(e))
             return
-        self.files.save(self.session)
+        self.save(self.session)
         self.refresh()                       # 売買の履歴にもすぐ出す
         self.window.status.setText("予約注文を取り消しました。")
 
@@ -745,7 +818,7 @@ class PracticeController(QtCore.QObject):
         if not reason and conditions.most > 1:
             more, reason = s.run(bars, self.costs, stop, conditions.most - 1, self.rate)
             count += more
-        self.files.save(s)
+        self.save(s)
         self.window.current = self.symbol()
         self.window.reload(keep_width=True)
         self.window.chart.setFocus()
@@ -756,6 +829,7 @@ class PracticeController(QtCore.QObject):
         if failed:
             self._warn_near_order("予約注文が約定しませんでした",
                                   "<br>".join(f"{self.reserve_label(r)}：{r.rejected}" for r in failed), 15)
+        self._warn_margin_call()
         return count, reason
 
     def ask_run(self) -> None:
@@ -771,7 +845,7 @@ class PracticeController(QtCore.QObject):
         try:
             self.run_until(conditions)
         except ValueError as e:
-            self.files.save(self.session)
+            self.save(self.session)
             self.window.reload(keep_width=True)
             self.warn(str(e))
 
@@ -783,7 +857,7 @@ class PracticeController(QtCore.QObject):
         except ValueError as e:
             self.warn(str(e))
             return
-        self.files.save(self.session)
+        self.save(self.session)
         self.clear_order()
         same = self.window.current and self.window.current.symbol == self.session.symbol
         self.window.current = self.symbol()
@@ -791,7 +865,7 @@ class PracticeController(QtCore.QObject):
 
     def jump(self, date: dt.date) -> int:
         """date まで進む。途中は「何もしない」。進んだ足の数を返す。"""
-        count = 0
+        count, done = 0, []
         bars = self.bars(self.session, False) if self.active else []
         end = hr.end_of_day(date, self.session.fx) if self.hourly else date
         bars = [b for b in bars if self.session.current_date < b.date <= end]
@@ -799,16 +873,23 @@ class PracticeController(QtCore.QObject):
             for _bar in bars:
                 self.advance(bars, save=False)
                 count += 1
+                done += [f"{hr.full(self.session.current)} {text}" for text in self._settled_text(self.session.current)]
         finally:
             if count:
-                self.files.save(self.session)
+                self.save(self.session)
         self.window.current = self.symbol()
         self.window.reload()
+        if done:
+            self.window.status.setText("予約注文: " + "／".join(done))
+            self._warn_near_order("途中で、予約注文に動きがありました", "<br>".join(map(escape, done[:10]))
+                                  + (f"<br>ほか{len(done) - 10}件" if len(done) > 10 else ""), 15)
+        if self.active:
+            self._warn_margin_call()
         return count
 
     def deposit(self, amount: float) -> None:
         self.session.deposit(amount)
-        self.files.save(self.session)
+        self.save(self.session)
         self.refresh()
         self._show_order()  # 資金不足の知らせを計算し直す
         self.window.action_box.recheck()
@@ -816,7 +897,7 @@ class PracticeController(QtCore.QObject):
     def end(self) -> None:
         last = self.bars(self.session)[-1]
         self.session.finish(last.close, self.rate(last.date))
-        self.files.save(self.session)
+        self.save(self.session)
         self.clear_order()
         self.refresh()
         self.window.update_action_box()
@@ -921,9 +1002,9 @@ class PracticeController(QtCore.QObject):
             if d.date in self.method_days:
                 off = self.method_days[d.date]
                 row.setText(6, "違う" if off else "型どおり")
-                row.setToolTip(6, self.words("\n".join(off)) or "型どおり")
-            row.setToolTip(4, tip)
-            row.setToolTip(5, note)
+                row.setToolTip(6, fonts.tip(self.words("\n".join(off))) or "型どおり")
+            row.setToolTip(4, fonts.tip(tip))
+            row.setToolTip(5, fonts.tip(note))
             p.history.addTopLevelItem(row)
         self.show_reserves()
         self._show_order()
@@ -941,7 +1022,7 @@ class PracticeController(QtCore.QObject):
         row = QtWidgets.QTreeWidgetItem(
             [hr.full(r.fill_date or r.cancelled)[2:], r.action if done or r.fill_date else f"{r.action}（終了）",
              f"{abs(r.order):,}", f"{r.fill_price:,.5g}" if done else "", "", note, ""])
-        row.setToolTip(5, note)
+        row.setToolTip(5, fonts.tip(note))
         return row
 
     # --- 確認や入力の画面 ---
@@ -988,8 +1069,9 @@ class PracticeController(QtCore.QObject):
             if self.active:
                 if date <= hr.day_of(self.session.current_date, self.session.fx):
                     self.warn("練習日より前には戻れません。")
-                elif self._confirm(f"{date:%Y/%m/%d} まで進みます。途中は「何もしない」になります。"
-                                   "よろしいですか？"):
+                elif self._confirm(f"{date:%Y/%m/%d} まで進みます。"
+                                   + ("入力中の注文は、次の足で出します。その後は" if self.panel.quantity.value() else "途中は")
+                                   + "「何もしない」になります。よろしいですか？"):
                     self.jump(date)
                 return
             amount = self._ask_amount("架空口座への入金", 1_000_000)
@@ -1123,7 +1205,7 @@ class PracticeController(QtCore.QObject):
         count = 0
         for s in sessions:
             if not self.files.exists(s.id) or overwrite(s):
-                self.files.save(s)
+                self.save(s)
                 count += 1
         if book:
             self.book.merge(book)

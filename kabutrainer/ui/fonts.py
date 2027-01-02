@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import re
+from html import escape
 
 from PySide6 import QtGui, QtWidgets
 
@@ -16,20 +17,33 @@ _BASE = "kabu_base_sheet"   # 倍率を掛ける前のスタイルシートを�
 scale = DEFAULT
 
 
-def px(n: float) -> int:
-    """n px の文字を、今の倍率にした大きさ。"""
-    return max(6, round(n * scale))
+def px(n: float, by: float = 0) -> int:
+    """n px の文字を、今の倍率 (by があればその倍率) にした大きさ。"""
+    return max(6, round(n * (by or scale)))
 
 
-def sized(text: str) -> str:
+def sized(text: str, by: float = 0) -> str:
     """スタイルシートや文章の中の font-size:Npx を、今の倍率にする。"""
-    return _SIZE.sub(lambda m: f"font-size:{px(float(m.group(1)))}px", text)
+    return _SIZE.sub(lambda m: f"font-size:{px(float(m.group(1)), by)}px", text)
 
 
 def style(widget: QtWidgets.QWidget, sheet: str) -> None:
     """文字の大きさを倍率に合わせるスタイルシート。倍率を変えたときにも掛け直す。"""
     widget.setProperty(_BASE, sheet)
     widget.setStyleSheet(sized(sheet))
+
+
+def restyle(parent: QtWidgets.QWidget, by: float) -> None:
+    """parent の中の部品だけを、倍率 by にする。"""
+    for widget in parent.findChildren(QtWidgets.QWidget):
+        sheet = widget.property(_BASE)
+        if sheet is not None and widget.styleSheet() != sized(sheet, by):
+            widget.setStyleSheet(sized(sheet, by))
+
+
+def tip(text: str) -> str:
+    """利用者が書いた文章を、吹き出しにそのまま出す。< や & があっても、書式とみなされないようにする。"""
+    return escape(text).replace("\n", "<br>") if QtGui.Qt.mightBeRichText(text) else text
 
 
 def nearest(value) -> float:

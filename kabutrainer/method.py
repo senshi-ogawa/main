@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import bisect
 import datetime as dt
 from dataclasses import dataclass
 from typing import Callable, Dict, List, NamedTuple, Optional, Sequence
@@ -43,23 +44,20 @@ class Plan(NamedTuple):
 
 def states(session: Session, closes: Dict[str, float], dates: Sequence[str], costs: Costs,
            rate: Callable[[dt.date, bool], float]) -> Dict[str, State]:
-    """dates の各日の状態。建玉が変わらない間は、口座の計算を使い回す。"""
+    """dates の各日の状態。"""
     fills = sorted({d.fill_date for d in session.fills()})
-    money = sorted({d for d, _amount in session.deposits})
     flags, covered, added, long, short = {"": (False, False)}, False, False, 0, 0
+    accounts = session.accounts(costs)
     for date in fills:
-        a = session.account(costs, date)
+        a = accounts.at(date)
         covered, added = ps.progress(covered, added, (long, short), (a.side(1)[0], a.side(-1)[0]))
         long, short = a.side(1)[0], a.side(-1)[0]
         flags[date] = covered, added
-    accounts: dict = {}
     out = {}
     for date in dates:
-        filled = max((d for d in fills if d <= date), default="")
-        key = filled, sum(d <= date for d in money)
-        if key not in accounts:
-            accounts[key] = session.account(costs, date)
-        a = accounts[key]
+        n = bisect.bisect_right(fills, date)
+        filled = fills[n - 1] if n else ""
+        a = accounts.at(date)
         price, yen = closes[date], rate(parse(date), False)
         profit = a.equity(price, yen, session.fx) - a.deposited
         (long, long_avg), (short, short_avg) = a.side(1), a.side(-1)

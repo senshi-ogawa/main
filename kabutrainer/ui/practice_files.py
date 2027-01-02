@@ -369,6 +369,7 @@ class PracticeFiles(QtCore.QObject):
         """取引と図形のない状態にする。指標やルールなどの設定は引き継ぐ。"""
         self._backup()
         self.window.shape_book.replace({})
+        self.window.chart.forget_undo()
         self.window.chart.release()
         self.practice.next_amount = None
         self._set_document(None)
@@ -389,14 +390,9 @@ class PracticeFiles(QtCore.QObject):
         costs = pr.costs_from_dict(data["costs"])
         drawings = ShapeBook.parse(data["drawings"])
         if session is not None:
-            try:
-                bars = p.bars(session)
-            except KeyError:
-                bars = []
-            if not bars:
-                raise ValueError(f"{session.code} {session.name} の{'1時間足' if session.hourly else '株価'}データがありません。"
-                                 "「株価データの更新」で"
-                                 + ("「1時間足も取得する」に印を付けて" if session.hourly else "") + "取得してから開いてください。")
+            trouble = p.trouble(session)
+            if trouble:
+                raise ValueError(trouble)
         w.check_settings(data["settings"])
         # ここまでで全部読めたので、入れ替える
         self._backup()
@@ -408,13 +404,16 @@ class PracticeFiles(QtCore.QObject):
         w.favorites.merge(data.get("favorites"))
         w.shape_book.replace(drawings)
         w.chart.release()
+        w.chart.forget_undo()
+        aside = session is not None and p.files.put_aside(session)
         if session is not None:
-            p.files.save(session)
+            p.save(session)
         p._open(session)
         self._set_document(path)
         self._restore_view(data.get("view") or {})
         self.mark_clean()
-        w.status.setText(f"「{path.stem}」を開きました。")
+        w.status.setText(f"「{path.stem}」を開きました。"
+                         + ("これより先へ進めた記録は、別の練習として「取引の一覧」に残しました。" if aside else ""))
 
     def _restore_view(self, view: dict) -> None:
         p, w = self.practice, self.window

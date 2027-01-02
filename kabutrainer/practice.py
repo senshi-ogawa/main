@@ -15,11 +15,13 @@
 """
 from __future__ import annotations
 
+import bisect
 import datetime as dt
 import json
 import math
 import uuid
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
+from fractions import Fraction
 from pathlib import Path
 from typing import Callable, Dict, List, NamedTuple, Optional, Sequence
 
@@ -28,7 +30,7 @@ from .data.store import Bar
 from .hourly import DAY, HOUR, NAMES, parse, shown, words
 from .rules import NG, OK, Rulebook, Series, notes_text, violations
 
-FORMAT_VERSION = 4   # 2: 1時間足の練習 (Session.interval)  3: 予約注文 (Session.reserves)  4: 信用取引 (credit)
+FORMAT_VERSION = 5   # 2: 1時間足の練習 (Session.interval)  3: 予約注文 (Session.reserves)  4: 信用取引 (credit)  5: 株式分割の目印 (Session.basis)
 
 # (代金の上限, 手数料)。上限を超えたら最後の段の金額。2026年10月に確認した参考値
 FEE_PRESETS: Dict[str, List[List[int]]] = {
@@ -141,9 +143,6 @@ def order_name(order: int, mode: str, credit: bool) -> str:
 @dataclass
 class Account:
     cash: float = 0.0
-    qty: int = 0            # 為替の売り建ては負
-    avg: float = 0.0        # 取得価格（円換算前）
-    avg_rate: float = 1.0
     # [建てた日, 数量(売り建ては負), 価格, 換算, 信用か]。株の売り建ては、いつも信用の建玉
     lots: List[list] = field(default_factory=list)
     realized: float = 0.0   # 手数料・税金を引く前の実現損益
@@ -151,6 +150,17 @@ class Account:
     tax: float = 0.0
     deposited: float = 0.0
     interest: float = 0.0   # 払った信用の金利と貸株料
+
+    @property
+    def qty(self) -> int:
+        """差し引きの数量。売り建ては負。"""
+        return sum(lot[1] for lot in self.lots)
+
+    @property
+    def avg(self) -> float:
+        """取得価格（円換算前）。"""
+        qty = self.qty
+        return sum(lot[1] * lot[2] for lot in self.lots) / qty if qty else 0.0
 
     def side(self, sign: int, credit: Optional[bool] = None) -> tuple:
         """買い (+1) か売り建て (-1) の (数量, 平均の取得価格)。数量は正の数。
@@ -233,6 +243,22 @@ class Reserve:
                    self.fee, self.rejected, self.mode, credit=self.credit)
 
 
+class Accounts:
+    """日付ごとの口座。at で、その日が終わった時点のものを返す（読むだけで、変えない）。"""
+
+    def __init__(self) -> None:
+        self.dates: List[str] = []
+        self.items: List[Account] = []
+
+    def add(self, date: str, account: Account) -> None:
+        self.dates.append(date)
+        self.items.append(account)
+
+    def at(self, date: str) -> Account:
+        n = bisect.bisect_right(self.dates, date)
+        return self.items[n - 1] if n else Account()
+
+
 class Margin(NamedTuple):
     """信用の建玉の代金と、受け入れている保証金 (円)。"""
 
@@ -275,6 +301,7 @@ class Session:
     interval: str = DAY     # 何の足で進めるか
     undone: int = 0         # 「1日戻る」を使った回数
     reserves: List[Reserve] = field(default_factory=list)  # 予約注文。置いた順
+    basis: list = field(default_factory=list)  # [足の日付, そのときの終値]。後で株価と比べ、株式分割に気づくため
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     version: int = FORMAT_VERSION
 
@@ -303,19 +330,36 @@ class Session:
         それより前の出来事だけを数える。
         """
         a = Account()
+        for date, kind, seq, item in self._events():
+            if date > upto or (before is not None and (date, kind, seq) >= before):
+                break
+            self._book(a, kind, item, costs)
+        return a
+
+    def accounts(self, costs: Costs) -> "Accounts":
+        """練習の全部の日の口座。日ごとに account を呼ぶと、長い練習で遅くなるので、1回で作る。"""
+        a, out = Account(), Accounts()
+        events = self._events()
+        for n, (date, kind, _seq, item) in enumerate(events):
+            self._book(a, kind, item, costs)
+            if n + 1 == len(events) or events[n + 1][0] != date:
+                out.add(date, replace(a, lots=[list(lot) for lot in a.lots]))
+        return out
+
+    def _events(self) -> list:
+        """入金と約定を (日付, 順番, 番号, 中身) で、起きた順に。"""
         events = [(d, 0, 0, amount) for d, amount in self.deposits]
         events += [(d.fill_date, 1, 0, d) for d in self.days if d.order and not d.rejected]
         events += [(r.fill_date, 2, r.seq, r.as_day()) for r in self.reserves
                    if r.fill_date and not r.rejected]
-        for date, kind, seq, item in sorted(events, key=lambda e: e[:3]):
-            if date > upto or (before is not None and (date, kind, seq) >= before):
-                break
-            if kind == 0:
-                a.cash += item
-                a.deposited += item
-            else:
-                _apply(a, item, self.fx, costs)
-        return a
+        return sorted(events, key=lambda e: e[:3])
+
+    def _book(self, a: Account, kind: int, item, costs: Costs) -> None:
+        if kind == 0:
+            a.cash += item
+            a.deposited += item
+        else:
+            _apply(a, item, self.fx, costs)
 
     def closable(self, a: Account, order: int, credit: bool = False) -> int:
         """order で決済できる反対側の建玉の数量。株の売りは、現物か信用の買いの片方だけ。"""
@@ -356,6 +400,7 @@ class Session:
             day.rejected = self._reject_reason(day, costs)
         self.days.append(day)
         self.current = nxt.date.isoformat()
+        self.basis = [self.current, nxt.close]
         self._fill_reserves(nxt, costs, rate)
         return day
 
@@ -456,6 +501,28 @@ class Session:
             if reason:
                 return count, reason
         return count, f"{most:,}本進みました"
+
+    def split_since(self, price_at: Callable[[str], Optional[Bar]]) -> Optional[Fraction]:
+        """記録した後に株式分割で株価が直されていたら、株数が何倍になったか。なければ None。
+
+        price_at は、その日付の今の足。目印のない前の版の記録では、約定した始値で比べる。
+        """
+        if self.fx or self.ended:
+            return None
+        pairs = [(self.basis[1], price_at(self.basis[0]), "close")] if self.basis else \
+            [(d.price, price_at(d.fill_date), "open") for d in self.days if d.order and d.price]
+        found = {split_ratio(old, getattr(bar, name)) for old, bar, name in pairs if bar is not None}
+        return found.pop() if len(found) == 1 else None  # 食い違うときは、分割とは決めつけない
+
+    def split(self, times: Fraction) -> None:
+        """株式分割に合わせて、株数を times 倍、値段をその逆にする。代金と損益は変わらない。"""
+        count = lambda n: round(n * times)
+        for day in self.days:
+            day.order, day.price = count(day.order), float(day.price / times)
+            day.lots = [[date, count(qty)] for date, qty in day.lots]
+        for r in self.reserves:
+            r.order, r.price, r.fill_price = count(r.order), float(r.price / times), float(r.fill_price / times)
+        self.unit = math.gcd(self.unit, *(abs(x.order) for x in (*self.days, *self.reserves)))  # 端数の株も決済できるように
 
     def _check_lots(self, order: int, lots: List[list], costs: Costs, credit: bool = False) -> None:
         held = {lot[0]: lot[1] for lot in self.account(costs, self.current).lots
@@ -593,6 +660,10 @@ class Session:
         for r in data.get("reserves", []):
             if not isinstance(r.get("placed"), str) or not _number(r.get("order")) or not _number(r.get("price")):
                 raise wrong
+        basis = data.get("basis", [])
+        if not isinstance(basis, list) or basis and not (
+                len(basis) == 2 and isinstance(basis[0], str) and _number(basis[1])):
+            raise wrong
         if not _number(data.get("version", 0)):
             raise wrong
         if data.get("version", 0) > FORMAT_VERSION:
@@ -603,6 +674,15 @@ class Session:
         if not str(values.get("id", "")).isalnum():  # ファイル名に使うので英数字だけ
             raise ValueError("記録ファイルの形式が違います。")
         return cls(**values)
+
+
+def split_ratio(old: float, new: float) -> Optional[Fraction]:
+    """株価が old から new に直されたときの、株式分割の倍率 (1株が2株なら 2)。分割とは言えなければ None。"""
+    if not (old > 0 and new > 0) or not math.isfinite(old / new):
+        return None
+    ratio = old / new
+    near = Fraction(ratio).limit_denominator(10) if ratio >= 1 else 1 / Fraction(1 / ratio).limit_denominator(10)
+    return near if near != 1 and abs(near / ratio - 1) < 0.003 else None  # 小さな訂正は分割ではない
 
 
 def _number(value) -> bool:
@@ -670,10 +750,6 @@ def _apply(a: Account, day: Day, fx: bool, costs: Costs) -> None:
             a.cash -= left * price * rate
     a.cash -= day.fee
     a.fees += day.fee
-    a.qty = sum(lot[1] for lot in a.lots)
-    cost = sum(lot[1] * lot[2] for lot in a.lots)
-    a.avg = cost / a.qty if a.qty else 0.0
-    a.avg_rate = sum(lot[1] * lot[2] * lot[3] for lot in a.lots) / cost if cost else 1.0
     if costs.tax and closed:  # 取引の中の利益と損失は通算する
         due = max(0.0, (a.realized - a.fees - a.interest) * costs.tax_rate / 100)
         a.cash -= due - a.tax
@@ -694,6 +770,12 @@ class SessionFiles:
         temp.write_text(json.dumps(session.to_dict(), ensure_ascii=False, indent=1), encoding="utf-8")
         temp.replace(path)
 
+    def keep_copy(self, session: Session, why: str) -> Path:
+        """中身を大きく変える前の記録を、別の名前で残す。取引の一覧には出ない。"""
+        path = self.folder / f"{session.id}-{dt.datetime.now():%Y%m%d-%H%M%S}.{why}"
+        path.write_text(json.dumps(session.to_dict(), ensure_ascii=False, indent=1), encoding="utf-8")
+        return path
+
     def load_all(self) -> List[Session]:
         out = []
         for path in sorted(self.folder.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
@@ -702,6 +784,18 @@ class SessionFiles:
             except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 continue
         return out
+
+    def put_aside(self, session: Session) -> bool:
+        """session を記録すると、もっと先へ進めた記録が消えるときは、別の練習として残す。残したら True。"""
+        old = next((s for s in self.load_all() if s.id == session.id), None)
+        if old is None:
+            return False
+        same = replace(old, basis=session.basis) == session
+        if same or (not old.ended and len(old.days) < len(session.days)
+                    and old.days == session.days[:len(old.days)]):
+            return False        # 同じか、session のほうが先へ進んでいる
+        self.save(replace(old, id=uuid.uuid4().hex))
+        return True
 
     def exists(self, session_id: str) -> bool:
         return (self.folder / f"{session_id}.json").exists()
@@ -753,10 +847,10 @@ def judge(session: Session, bars: Sequence[Bar], costs: Costs, book: Rulebook,
     modes = {d.date: d.mode for d in session.days}
     if pending is not None:
         orders.append((session.current, pending))
-    out = {}
+    out, accounts = {}, session.accounts(costs)
     for date, order in orders:
         if date in index:
-            a = session.account(costs, date)
+            a = accounts.at(date)
             mode = pending_mode if date == session.current and pending is not None \
                 else modes.get(date, "")
             out[date] = violations(book.rules, series, index[date], order, a.side(1), a.side(-1),
@@ -787,7 +881,7 @@ def export_text(session: Session, bars: Sequence[Bar], costs: Costs,
     end = session.ended or session.current
     upto = [b for b in bars if session.start <= b.date.isoformat() <= end]
     price = session.final_price if session.ended else upto[-1].close
-    rate = session.final_rate
+    rate = session.final_rate if session.ended else rate_of(upto[-1].date, False)
     a = session.account(costs)
     lines = [
         "この取引を評価してください。", "",

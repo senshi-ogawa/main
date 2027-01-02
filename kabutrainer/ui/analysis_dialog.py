@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import sys
+from html import escape
 from typing import Optional
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -81,7 +82,7 @@ class AnalysisDialog(QtWidgets.QDialog):
             arrow, color = ARROWS.get(f.direction, ("― 中立", "#555555"))
             item = QtWidgets.QTreeWidgetItem([f.name, f"{f.score}%", arrow, self._record(f)])
             item.setData(0, ROLE, n)
-            item.setToolTip(0, f.name)
+            item.setToolTip(0, fonts.tip(f.name))
             item.setForeground(2, QtGui.QBrush(QtGui.QColor(color)))
             if f.score >= MATCH:
                 font = item.font(1)
@@ -153,8 +154,9 @@ class AnalysisDialog(QtWidgets.QDialog):
         if n is None:
             return
         f = self.result_data.findings[n]
-        self.detail.setText(f"<b>{f.name}</b>（{f.grade}、近さ {f.score}%）{definition_html(f.name)}<br>{words(f.reading, self.hourly)}"
-                            f"<br><b>確かめる点：</b>{words(f.check, self.hourly)}"
+        reading, check = (escape(words(t, self.hourly)) for t in (f.reading, f.check))
+        self.detail.setText(f"<b>{escape(f.name)}</b>（{f.grade}、近さ {f.score}%）{definition_html(f.name)}<br>{reading}"
+                            f"<br><b>確かめる点：</b>{check}"
                             + (f"<br>{self.stats.sentence(f)}" if self.stats else ""))
         self.chart.show_hint(f.points, f.lines, f.name.split("（")[0], definition_html(f.name))
 

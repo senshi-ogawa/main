@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import math
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -55,6 +56,15 @@ THEMES = ["エントリー", "損切り", "利益確定", "資金管理", "心�
 STEPS = ("買う", "売りで守る", "売りを主に", "買い戻す", "買い増す", "全部売る")
 ALL_STEPS = (4, 6)
 METHOD_OPERANDS = {**OPERANDS, "total": ("全体の損益（円）", "", 0)}
+
+
+def _check(ok: bool) -> None:
+    if not ok:
+        raise ValueError("取引ルールか手法の形式が違います。")
+
+
+def _number(value) -> bool:
+    return type(value) in (int, float) and math.isfinite(value)
 
 
 def _new_id() -> str:
@@ -134,8 +144,12 @@ class Method:
 
     @classmethod
     def from_dict(cls, data: dict) -> "Method":
-        steps = [Step(Signal(**s["signal"]) if s["signal"] else None, int(s["units"]), str(s["note"]))
+        _check(isinstance(data, dict) and isinstance(data.get("steps"), list) and isinstance(data.get("name"), str)
+               and all(isinstance(s, dict) and _number(s.get("units", 1)) for s in data["steps"])
+               and _number(data.get("max_units", 3)) and _number(data.get("stop_loss", 10)))
+        steps = [Step(Signal(**s["signal"]) if s.get("signal") else None, int(s.get("units", 1)), str(s.get("note", "")))
                  for s in data["steps"]]
+        _check(all(_number(s.signal.left_n) and _number(s.signal.right_n) for s in steps if s.signal))
         if len(steps) != len(STEPS) or any(
                 s.signal and (s.signal.left not in METHOD_OPERANDS or s.signal.right not in METHOD_OPERANDS
                               or s.signal.op not in OPS) for s in steps):
@@ -190,7 +204,7 @@ class Rulebook:
     def from_dict(cls, data: dict) -> "Rulebook":
         rules = [Rule(**r) for r in data.get("rules", [])]
         if any(r.kind not in KINDS or r.left not in OPERANDS or r.right not in OPERANDS
-               or r.op not in OPS for r in rules):
+               or r.op not in OPS or not _number(r.left_n) or not _number(r.right_n) for r in rules):
             raise ValueError("取引ルールの形式が違います。")
         book = cls(str(data.get("text", "")), rules, [Note(**n) for n in data.get("notes", [])])
         if "methods" in data:  # 前の版のファイルにはない
@@ -212,7 +226,7 @@ def load_rulebook(path: Path) -> Rulebook:
         return Rulebook.from_dict(json.loads(path.read_text(encoding="utf-8")))
     except FileNotFoundError:
         return Rulebook()
-    except (OSError, ValueError, TypeError, AttributeError):
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
         path.replace(path.with_suffix(".broken"))  # 次の保存で消さないように残す
         return Rulebook()
 

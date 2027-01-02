@@ -1,4 +1,4 @@
-name: Windows installer
+name: Installers  # Windows 版と Mac 版を、同じ版の番号で作る
 
 on:
   workflow_dispatch:
@@ -56,3 +56,40 @@ jobs:
           name: CAST-Setup
           path: dist/CAST-Setup.exe
           archive: false  # ZIP にせず、そのままの1ファイルで受け取れるようにする
+
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: 部品を入れる
+        run: pip install -r requirements.txt pyinstaller
+      - name: 自動テスト
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          mkdir -p "$RUNNER_TEMP/log"
+          (cd tests; ls test_*.py) | xargs -P 3 -I{} sh -c 'python -m unittest discover -s tests -p {} > "$RUNNER_TEMP/log/{}.txt" 2>&1' && code=0 || code=1
+          tail -n 40 "$RUNNER_TEMP"/log/*.txt
+          exit $code
+      - name: アプリにまとめて、インストーラーを作る
+        env:
+          APP_VERSION: 1.0.${{ github.run_number }}
+        run: packaging/mac/build.sh
+      - name: 入れて、動かす
+        run: packaging/mac/check.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: check-mac
+          path: check-mac
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v7
+        with:
+          name: CAST-Setup-mac
+          path: dist/CAST-Setup.pkg
+          archive: false

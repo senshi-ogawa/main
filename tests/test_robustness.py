@@ -222,6 +222,8 @@ class TestRandomTrading(unittest.TestCase):
                         s.back()
                         after = s.to_dict()
                         after["undone"] -= 1
+                        # 株式分割の目印は、どの日の株価でもよいので、戻さない
+                        after["basis"] = json.loads(before)["basis"]
                         self.assertEqual(json.dumps(after, sort_keys=True), before)
                 elif op < 0.7:
                     ref = next((x for x in b if x.date.isoformat() == s.current), b[-1]).close
@@ -237,6 +239,9 @@ class TestRandomTrading(unittest.TestCase):
             except ValueError:
                 pass
             a = s.account(costs)
+            every = s.accounts(costs)                # まとめて作った口座は、日ごとに作ったものと同じ
+            for date in {"2000-01-01", s.current, *(d.fill_date for d in s.fills())}:
+                self.assertEqual(every.at(date), s.account(costs, date))
             self.assertTrue(all(math.isfinite(v) for v in (a.cash, a.realized, a.fees, a.tax)))
             self.assertTrue(all(lot[1] % unit == 0 for lot in a.lots))
             for r in s.reserves:
