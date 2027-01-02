@@ -48,7 +48,7 @@ def _history(session: Session, costs: Costs) -> tuple:
     """今の建玉を持ち始めてから、(売りを買い戻したか, その後に買い増したか)。"""
     covered = added = False
     long = short = 0
-    for day in sorted((d for d in session.days if d.order and not d.rejected), key=lambda d: d.fill_date):
+    for day in session.fills():
         a = session.account(costs, day.fill_date)
         now = a.side(1)[0], a.side(-1)[0]
         covered, added = progress(covered, added, (long, short), now)

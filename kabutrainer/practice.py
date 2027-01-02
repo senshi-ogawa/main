@@ -4,6 +4,9 @@
 1時間足の練習では、1本ずつ進めて次の足の始値で約定し、日付の代わりに足の始まる時刻を記録する。
 記録は日ごとの判断を持つだけで、現金や保有はそこから毎回計算し直す。
 
+予約注文（指値・逆指値）は、置いた日より後の足で値段に届くと、その足の中で約定する。
+足を1本進めるたびに、その足の始値・高値・安値だけで判定するので、先の値動きは使わない。
+
 株の買いは代金を現金で受け払いする。株の新規売り（空売り）と為替は差金決済で、建てたときは
 現金が動かず、決済した分の損益だけが現金になる。いずれもレバレッジは1倍まで。
 同じ銘柄の買いと売り建ては、同時に持てる（両建て）。
@@ -22,7 +25,7 @@ from .data.store import Bar
 from .hourly import DAY, HOUR, NAMES, parse, shown, words
 from .rules import NG, OK, Rulebook, Series, notes_text, violations
 
-FORMAT_VERSION = 2   # 2: 1時間足の練習 (Session.interval)
+FORMAT_VERSION = 3   # 2: 1時間足の練習 (Session.interval)  3: 予約注文 (Session.reserves)
 
 # (代金の上限, 手数料)。上限を超えたら最後の段の金額。2026年10月に確認した参考値
 FEE_PRESETS: Dict[str, List[List[int]]] = {
@@ -123,6 +126,56 @@ class Account:
                 + self.unrealized(price, rate, sign=-1))
 
 
+LIMIT, STOP = "limit", "stop"
+RESERVE_KINDS = {LIMIT: "指値", STOP: "逆指値"}
+
+
+@dataclass
+class Reserve:
+    """予約注文。指値は今より有利な値段、逆指値は不利な値段（損切りや、上抜けを追う買い）で約定する。
+
+    約定するまで何日でも残る。取り消すか、約定するか、決済する建玉がなくなると終わる。
+    """
+
+    placed: str             # 置いた日（練習日）
+    order: int              # +買い / -売り
+    kind: str               # LIMIT / STOP
+    price: float            # 指定した値段
+    mode: str = "open"      # open 新規 / close 決済
+    memo: str = ""
+    fill_date: str = ""
+    fill_price: float = 0.0  # 約定価格（窓を開けたら始値。為替はスプレッド込み）
+    rate: float = 1.0
+    fee: float = 0.0
+    rejected: str = ""
+    cancelled: str = ""     # 終わった日
+    why: str = ""           # 終わった理由
+    seq: int = 0            # 同じ足の中で約定した順
+    id: str = field(default_factory=lambda: uuid.uuid4().hex[:10])
+
+    @property
+    def waiting(self) -> bool:
+        return not self.fill_date and not self.cancelled
+
+    @property
+    def action(self) -> str:
+        name = RESERVE_KINDS.get(self.kind, "")
+        if self.order > 0:
+            return f"{name}の買い戻し" if self.mode == "close" else f"{name}買い"
+        return f"{name}売り" if self.mode == "close" else f"{name}の新規売り"
+
+    def touched(self, bar: Bar) -> Optional[float]:
+        """この足で値段に届けば、約定する値段。始値がすでに越えていれば始値。"""
+        up = (self.order > 0) == (self.kind == STOP)  # 上がって届く注文か
+        if up:
+            return max(bar.open, self.price) if bar.high >= self.price else None
+        return min(bar.open, self.price) if bar.low <= self.price else None
+
+    def as_day(self) -> "Day":
+        return Day(self.placed, self.order, self.memo, self.fill_date, self.fill_price, self.rate,
+                   self.fee, self.rejected, self.mode)
+
+
 class Shortage(NamedTuple):
     """資金不足の内訳（円）。"""
 
@@ -148,6 +201,7 @@ class Session:
     method: str = ""        # 使っている手法の型の id
     interval: str = DAY     # 何の足で進めるか
     undone: int = 0         # 「1日戻る」を使った回数
+    reserves: List[Reserve] = field(default_factory=list)  # 予約注文。置いた順
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     version: int = FORMAT_VERSION
 
@@ -169,13 +223,19 @@ class Session:
             raise ValueError("入金額は1円以上にしてください。")
         self.deposits.append([self.current, amount])
 
-    def account(self, costs: Costs, upto: str = "9999") -> Account:
-        """入金と約定を日付順にたどって、upto の日の時点の口座を作る。"""
+    def account(self, costs: Costs, upto: str = "9999", before: Optional[tuple] = None) -> Account:
+        """入金と約定を日付順にたどって、upto の日の時点の口座を作る。
+
+        同じ足の中は、入金、始値で約定した注文、予約注文の順。before は (日付, 順番, 番号) で、
+        それより前の出来事だけを数える。
+        """
         a = Account()
-        events = [(d, 0, amount) for d, amount in self.deposits]
-        events += [(d.fill_date, 1, d) for d in self.days if d.order and not d.rejected]
-        for date, kind, item in sorted(events, key=lambda e: e[:2]):
-            if date > upto:
+        events = [(d, 0, 0, amount) for d, amount in self.deposits]
+        events += [(d.fill_date, 1, 0, d) for d in self.days if d.order and not d.rejected]
+        events += [(r.fill_date, 2, r.seq, r.as_day()) for r in self.reserves
+                   if r.fill_date and not r.rejected]
+        for date, kind, seq, item in sorted(events, key=lambda e: e[:3]):
+            if date > upto or (before is not None and (date, kind, seq) >= before):
                 break
             if kind == 0:
                 a.cash += item
@@ -218,7 +278,107 @@ class Session:
             day.rejected = self._reject_reason(day, costs)
         self.days.append(day)
         self.current = nxt.date.isoformat()
+        self._fill_reserves(nxt, costs, rate)
         return day
+
+    # --- 予約注文 ---
+
+    def place(self, order: int, kind: str, price: float, mode: str, costs: Costs,
+              memo: str = "") -> Reserve:
+        """予約注文を置く。次の足から約定を調べる。"""
+        if self.ended:
+            raise ValueError("この取引は終了しています。")
+        if not order:
+            raise ValueError("数量を入れてください。")
+        self.check_order(order)
+        if kind not in RESERVE_KINDS:
+            raise ValueError("指値か逆指値を選んでください。")
+        if not price > 0:
+            raise ValueError("値段は0より大きくしてください。")
+        if mode == "close":
+            held = self.account(costs, self.current).side(-1 if order > 0 else 1)[0]
+            if abs(order) > held:
+                raise ValueError("指定した分の保有が足りません。")
+        elif mode != "open":
+            raise ValueError("新規か決済かを選んでください。")
+        r = Reserve(self.current, order, kind, float(price), mode, memo.strip())
+        self.reserves.append(r)
+        return r
+
+    def cancel(self, reserve_id: str) -> None:
+        r = next((r for r in self.reserves if r.id == reserve_id and r.waiting), None)
+        if r is None:
+            raise ValueError("その予約注文は、もう終わっています。")
+        r.cancelled, r.why = self.current, "取り消し"
+
+    def fills(self) -> List[Day]:
+        """約定したすべての注文（予約注文を含む）を、約定した順に。"""
+        out = [(d.fill_date, 1, 0, d) for d in self.days if d.order and not d.rejected]
+        out += [(r.fill_date, 2, r.seq, r.as_day()) for r in self.reserves if r.fill_date and not r.rejected]
+        return [e[3] for e in sorted(out, key=lambda e: e[:3])]
+
+    def waiting(self) -> List[Reserve]:
+        return [r for r in self.reserves if r.waiting]
+
+    def settled_on(self, date: str) -> List[Reserve]:
+        """date の足で、約定したか、約定しなかったか、終わった予約注文。"""
+        return [r for r in self.reserves if date in (r.fill_date, r.cancelled) and r.placed < date]
+
+    def _fill_reserves(self, bar: Bar, costs: Costs,
+                       rate: Callable[[dt.date, bool], float]) -> None:
+        """進んだ足で、値段に届いた予約注文を約定させる。
+
+        始値ですでに越えていた注文を先に、同じ足で損切りと利確の両方に届いたときは、損切り（逆指値）を先にする。
+        """
+        date = bar.date.isoformat()
+        hits = []
+        for n, r in enumerate(self.reserves):
+            price = r.touched(bar) if r.waiting and r.placed < date else None
+            if price is not None:
+                hits.append((0 if price == bar.open else 1, 0 if r.kind == STOP else 1, n, price, r))
+        seq = 0
+        for *_key, price, r in sorted(hits, key=lambda h: h[:3]):
+            if not r.waiting:
+                continue
+            a = self.account(costs, before=(date, 2, seq))
+            if r.mode == "close":
+                held = a.side(-1 if r.order > 0 else 1)[0]
+                if not held:
+                    r.cancelled, r.why = date, "決済する建玉がなくなりました"
+                    continue
+            half = costs.half_spread(self.symbol) if self.fx else 0.0
+            r.fill_date, r.seq = date, seq
+            r.fill_price = price + (half if r.order > 0 else -half)
+            r.rate = rate(bar.date, True)
+            r.fee = 0.0 if self.fx else costs.fee(abs(r.order) * r.fill_price)
+            if r.mode == "close" and abs(r.order) > held:
+                r.rejected = "決済する建玉が足りません"
+            else:
+                r.rejected = self._reject_reason(r.as_day(), costs, a)
+            seq += 1
+        # 決済する建玉がなくなった予約注文は、残しておいても約定しないので終わらせる
+        a = self.account(costs, date)
+        for r in self.reserves:
+            if r.waiting and r.mode == "close" and not a.side(-1 if r.order > 0 else 1)[0]:
+                r.cancelled, r.why = date, "決済する建玉がなくなりました"
+
+    def run(self, bars: Sequence[Bar], costs: Costs, stop: Callable[["Session"], str],
+            most: int, rate: Callable[[dt.date, bool], float] = lambda d, opening: 1.0) -> tuple:
+        """「何もしない」で1本ずつ進め、stop が理由を返したところで止まる。(進んだ本数, 理由)。
+
+        stop には、進んだ足までの株価しか渡さない。most 本進んだら止まる。
+        """
+        count = 0
+        while count < most:
+            today = self.current_date
+            if next((b for b in bars if b.date > today), None) is None:
+                return count, "これより先の株価データがありません"
+            self.advance(bars, 0, "", costs, rate)
+            count += 1
+            reason = stop(self)
+            if reason:
+                return count, reason
+        return count, f"{most:,}本進みました"
 
     def _check_lots(self, order: int, lots: List[list], costs: Costs) -> None:
         held = {date: qty for date, qty, _price, _rate in self.account(costs, self.current).lots}
@@ -240,12 +400,22 @@ class Session:
         self.current = day.date
         for deposit in self.deposits:  # 戻る前に入れたお金は残す
             deposit[0] = min(deposit[0], self.current)
+        self.reserves = [r for r in self.reserves if r.placed <= self.current]
+        for r in self.reserves:
+            if r.fill_date > self.current:
+                r.fill_date, r.fill_price, r.rate, r.fee, r.rejected, r.seq = "", 0.0, 1.0, 0.0, "", 0
+            if r.cancelled > self.current:
+                r.cancelled, r.why = "", ""
         self.undone += 1
         return day
 
-    def shortage(self, order: int, mode: str, price: float, rate: float, costs: Costs) -> Optional[Shortage]:
-        """この価格で約定すると資金が足りないなら、その内訳。足りるか、新しく建てる分がなければ None。"""
-        a = self.account(costs, self.current)
+    def shortage(self, order: int, mode: str, price: float, rate: float, costs: Costs,
+                 a: Optional[Account] = None) -> Optional[Shortage]:
+        """この価格で約定すると資金が足りないなら、その内訳。足りるか、新しく建てる分がなければ None。
+
+        a は約定する直前の口座で、省略すると練習日の口座。
+        """
+        a = a or self.account(costs, self.current)
         opposite = a.side(-1 if order > 0 else 1)[0]
         closing = 0 if mode == "open" else min(abs(order), opposite)
         if abs(order) == closing:
@@ -267,11 +437,12 @@ class Session:
             most -= self.unit
         return Shortage(need(abs(order)), max(0.0, free), max(0, most))
 
-    def _reject_reason(self, day: Day, costs: Costs) -> str:
+    def _reject_reason(self, day: Day, costs: Costs, a: Optional[Account] = None) -> str:
+        a = a or self.account(costs, self.current)
         if not self.fx and day.order < 0 and day.mode != "open":
-            held = self.account(costs, self.current).side(1)[0]
+            held = a.side(1)[0]
             return "保有している株数を超えて売れません" if -day.order > held else ""
-        if self.shortage(day.order, day.mode, day.price, day.rate, costs) is None:
+        if self.shortage(day.order, day.mode, day.price, day.rate, costs, a) is None:
             return ""
         if self.fx:
             return "資金が足りません（レバレッジは1倍です）"
@@ -288,9 +459,12 @@ class Session:
 
     def to_dict(self) -> dict:
         out = asdict(self)
-        if not self.hourly:  # 日足の練習は、前の版のアプリでも開けるようにする
-            out.pop("interval")
-            out["version"] = 1
+        if not self.reserves:  # 予約注文を使っていなければ、前の版のアプリでも開けるようにする
+            out.pop("reserves")
+            out["version"] = 2
+            if not self.hourly:
+                out.pop("interval")
+                out["version"] = 1
         return out
 
     @classmethod
@@ -299,6 +473,7 @@ class Session:
             raise ValueError("新しい版のアプリで作られた記録です。アプリを更新してください。")
         values = {**data, "version": FORMAT_VERSION}
         values["days"] = [Day(**d) for d in values.get("days", [])]
+        values["reserves"] = [Reserve(**r) for r in values.get("reserves", [])]
         if not str(values.get("id", "")).isalnum():  # ファイル名に使うので英数字だけ
             raise ValueError("記録ファイルの形式が違います。")
         return cls(**values)
@@ -420,6 +595,22 @@ def judge(session: Session, bars: Sequence[Bar], costs: Costs, book: Rulebook,
     return out
 
 
+def reserve_text(r: Reserve) -> str:
+    """予約注文1つの、置いた日・内容・結果。"""
+    text = f"{shown(r.placed)} に {r.action} {abs(r.order):,}（{r.price:,.5g}）を予約"
+    if r.fill_date and not r.rejected:
+        text += f" → {shown(r.fill_date)} に {r.fill_price:,.5g}で約定"
+    elif r.fill_date:
+        text += f" → {shown(r.fill_date)} に値段に届いたが約定せず（{r.rejected}）"
+    elif r.cancelled:
+        text += f" → {shown(r.cancelled)} に終了（{r.why}）"
+    else:
+        text += " → 予約中"
+    if r.memo:
+        text += f" ／理由: {r.memo}"
+    return text
+
+
 def export_text(session: Session, bars: Sequence[Bar], costs: Costs,
                 book: Optional[Rulebook] = None, with_notes: bool = False,
                 rate_of: Callable[[dt.date, bool], float] = lambda d, opening: 1.0) -> str:
@@ -465,6 +656,9 @@ def export_text(session: Session, bars: Sequence[Bar], costs: Costs,
             broken = judged[d.date]
             text += f" ／{NG}: {words('、'.join(broken), session.hourly)}" if broken else f" ／{OK}"
         lines.append(text)
+    if session.reserves:
+        lines += ["", "## 予約注文（指値・逆指値。値段に届いた足の中で約定します）"]
+        lines += [reserve_text(r) for r in session.reserves]
     lines += ["", "## この期間の値動き（日付,始値,高値,安値,終値,出来高）"]
     lines += [f"{b.date.isoformat()},{b.open:g},{b.high:g},{b.low:g},{b.close:g},{b.volume}" for b in upto]
     lines += [

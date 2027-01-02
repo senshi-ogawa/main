@@ -14,6 +14,7 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import indicators as ind
+from .. import jump as jp
 from .. import method as md
 from .. import method_text as mt
 from .. import position as ps
@@ -76,7 +77,8 @@ class PracticeController(QtCore.QObject):
         p.memo.returnPressed.connect(self.window.chart.setFocus)
         for keys, action in (("B", lambda: self.add_order(1)), ("S", lambda: self.add_order(-1)),
                              ("Esc", self._escape), ("M", self.open_memo), ("A", self.toggle_advice),
-                             ("Right", self.next_day)):
+                             ("Right", self.next_day), ("J", self.ask_run),
+                             ("R", lambda: self.active and self.window.open_action("reserve"))):
             shortcut = QtGui.QShortcut(QtGui.QKeySequence(keys), window)
             shortcut.activated.connect(action)
 
@@ -497,12 +499,135 @@ class PracticeController(QtCore.QObject):
         self.window.current = symbol
         self.window.reload(keep_width=bool(same))
         self.window.chart.setFocus()
+        self._report_reserves()
         if day.rejected:
             self.window.status.setText(f"注文は約定しませんでした: {day.rejected}")
             lack = self.session.shortage(day.order, day.mode, day.price, day.rate, self.costs)
             self._warn_near_order(
                 "資金が足りず、約定しませんでした" if lack else "約定しませんでした",
                 self._funds_text(1 if day.order > 0 else -1, lack, "始値で計算") if lack else day.rejected, 15)
+
+    # --- 予約注文と、条件で進める ---
+
+    def reserve_label(self, r: pr.Reserve) -> str:
+        unit = "通貨" if self.session.fx else "株"
+        return f"{r.action} {abs(r.order):,}{unit}（{ps.price_text(self.session, r.price)}）"
+
+    def place_reserve(self, side: int, kind: str, price: float, qty: int, mode: str) -> None:
+        """操作の箱からの予約注文。次の足から、値段に届けば約定する。誤りは ValueError。"""
+        if not self.active:
+            raise ValueError("練習を始めてください。")
+        r = self.session.place(side * qty, kind, price, mode, self.costs, self.panel.memo.text())
+        self.files.save(self.session)
+        self.window.status.setText(f"予約しました: {self.reserve_label(r)}")
+        self.show_reserves()
+
+    def cancel_reserve(self, reserve_id: str) -> None:
+        if not self.active:
+            return
+        try:
+            self.session.cancel(reserve_id)
+        except ValueError as e:
+            self.warn(str(e))
+            return
+        self.files.save(self.session)
+        self.window.status.setText("予約注文を取り消しました。")
+        self.show_reserves()
+
+    def waiting(self) -> List[pr.Reserve]:
+        return self.session.waiting() if self.active else []
+
+    def show_reserves(self) -> None:
+        """予約中の注文を、チャートの線と、操作の箱の一番下に出す。"""
+        items = []
+        if self.active and self.window.current is not None and self.window.current.symbol == self.session.symbol:
+            items = [(r.price, self.reserve_label(r), 1 if r.order > 0 else -1) for r in self.waiting()]
+        self.window.chart.set_reserves(items)
+        self.window.action_box.show_holdings()
+
+    def _settled_text(self, date: str) -> List[str]:
+        out = []
+        for r in self.session.settled_on(date):
+            if r.fill_date and not r.rejected:
+                out.append(f"{self.reserve_label(r)}が {ps.price_text(self.session, r.fill_price)} で約定")
+            elif r.fill_date:
+                out.append(f"{self.reserve_label(r)}は約定せず（{r.rejected}）")
+            else:
+                out.append(f"{self.reserve_label(r)}は終了（{r.why}）")
+        return out
+
+    def _report_reserves(self) -> None:
+        """進んだ足で約定した予約注文を知らせる。"""
+        done = self._settled_text(self.session.current)
+        if done:
+            self.window.status.setText("予約注文: " + "／".join(done))
+        failed = [r for r in self.session.settled_on(self.session.current) if r.rejected]
+        if failed:
+            self._warn_near_order("予約注文が約定しませんでした",
+                                  "<br>".join(f"{self.reserve_label(r)}：{r.rejected}" for r in failed), 15)
+
+    def conditions(self) -> jp.Conditions:
+        try:
+            saved = json.loads(self.window.settings.value("jump_conditions") or "{}")
+        except (TypeError, ValueError):
+            saved = {}
+        return jp.Conditions.from_dict(saved if isinstance(saved, dict) else {})
+
+    def set_conditions(self, conditions: jp.Conditions) -> None:
+        self.window.settings.setValue("jump_conditions", json.dumps(conditions.to_dict()))
+
+    def run_until(self, conditions: jp.Conditions) -> tuple:
+        """条件のどれかが起きるまで進む。入力中の注文は最初の足で出す。(進んだ本数, 止まった理由)。"""
+        if not self.active:
+            raise ValueError("練習を始めてください。")
+        s = self.session
+        bars = self.bars(s, False)
+        chart = self.window.chart
+        shapes = chart.shapes if self.window.current is not None and self.window.current.symbol == s.symbol \
+            else self.window.shape_book.get(s.symbol)
+        shapes = [x for x in shapes if x.visible(s.current_date)]  # 進める前に描いてあった線だけ
+        averages = list(chart.indicators)
+
+        def stop(session: pr.Session) -> str:
+            today = session.current_date
+            upto = [b for b in bars if b.date <= today][-400:]  # 先の足は渡さない
+            return jp.check(conditions, self._settled_text(session.current), shapes, averages, upto)
+
+        self.advance(bars)
+        reason = stop(s)
+        count = 1
+        if not reason and conditions.most > 1:
+            more, reason = s.run(bars, self.costs, stop, conditions.most - 1, self.rate)
+            count += more
+        self.files.save(s)
+        self.window.current = self.symbol()
+        self.window.reload(keep_width=True)
+        self.window.chart.setFocus()
+        step = "本" if s.hourly else "日"
+        text = f"{count:,}{step}進み、{hr.full(s.current)} で止まりました（{reason}）"
+        self.window.status.setText(text)
+        failed = [r for r in s.settled_on(s.current) if r.rejected]
+        if failed:
+            self._warn_near_order("予約注文が約定しませんでした",
+                                  "<br>".join(f"{self.reserve_label(r)}：{r.rejected}" for r in failed), 15)
+        return count, reason
+
+    def ask_run(self) -> None:
+        """「条件で進める」の画面を出す。"""
+        if not self.active:
+            return
+        from .jump_dialog import JumpDialog
+        dialog = JumpDialog(self.conditions(), len(self.waiting()), self.hourly, self.window)
+        if dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted:
+            return
+        conditions = dialog.conditions()
+        self.set_conditions(conditions)
+        try:
+            self.run_until(conditions)
+        except ValueError as e:
+            self.files.save(self.session)
+            self.window.reload(keep_width=True)
+            self.warn(str(e))
 
     def previous_day(self) -> None:
         if not self.active:
@@ -563,8 +688,7 @@ class PracticeController(QtCore.QObject):
             i = hr.find(dates, hr.parse(text), s.fx, last)
             return [] if i is None else [dates[i]]
 
-        marks = [(t, 1 if d.order > 0 else -1)
-                 for d in s.days if d.order and not d.rejected for t in spot(d.fill_date, False)]
+        marks = [(t, 1 if d.order > 0 else -1) for d in s.fills() for t in spot(d.fill_date, False)]
         memos = [(t, d.memo) for d in s.days if d.memo for t in spot(d.date, True)]
         return marks, memos
 
@@ -599,6 +723,7 @@ class PracticeController(QtCore.QObject):
             self.window.action_box.show_gain(None)
             self.window.action_box.show_holdings()
             self.window.chart.set_level(None)
+            self.window.chart.set_reserves([])
             return
         a = s.account(self.costs)
         bars = self.bars(s)
@@ -625,7 +750,12 @@ class PracticeController(QtCore.QObject):
         if chosen and s.days:
             self.method_days = md.review(s, bars, self.costs, chosen, rate=self.rate).days
         p.history.setColumnHidden(6, not self.method_days)
-        for d in reversed(s.days):
+        rows = [(d.date, 0, d) for d in s.days]
+        rows += [(r.fill_date or r.cancelled, 1, r) for r in s.reserves if r.fill_date or r.cancelled]
+        for _when, _kind, d in sorted(rows, key=lambda x: x[:2], reverse=True):
+            if isinstance(d, pr.Reserve):
+                p.history.addTopLevelItem(self._reserve_row(d))
+                continue
             price_text = f"{d.price:,.5g}" if d.order and not d.rejected else ""
             note = "／".join(t for t in (d.memo, d.rejected) if t)
             mark, tip = "", ""
@@ -644,7 +774,24 @@ class PracticeController(QtCore.QObject):
             row.setToolTip(4, tip)
             row.setToolTip(5, note)
             p.history.addTopLevelItem(row)
+        self.show_reserves()
         self._show_order()
+
+    def _reserve_row(self, r: pr.Reserve) -> QtWidgets.QTreeWidgetItem:
+        """取引の一覧の、予約注文の行。日付は約定した（終わった）足。"""
+        done = r.fill_date and not r.rejected
+        note = f"{hr.full(r.placed)[2:]}に予約（{ps.price_text(self.session, r.price)}）"
+        if r.fill_date and r.rejected:
+            note += f"／約定せず: {r.rejected}"
+        elif r.cancelled:
+            note += f"／{r.why}"
+        if r.memo:
+            note += f"／{r.memo}"
+        row = QtWidgets.QTreeWidgetItem(
+            [hr.full(r.fill_date or r.cancelled)[2:], r.action if done or r.fill_date else f"{r.action}（終了）",
+             f"{abs(r.order):,}", f"{r.fill_price:,.5g}" if done else "", "", note, ""])
+        row.setToolTip(5, note)
+        return row
 
     # --- 確認や入力の画面 ---
 

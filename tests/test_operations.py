@@ -118,7 +118,7 @@ class TestOperations(TestPracticeScreen):
         texts = [a.text() for a in menu.actions() if a.text()]
         date = chart.data.dates[140]
         self.assertEqual(texts[0][:5], f"{date.year}年")
-        self.assertEqual(texts[2:], ["ここを練習開始日とする", "架空資金の入金…", "取引終了"])
+        self.assertEqual(texts[2:], ["ここを練習開始日とする", "架空資金の入金…", "予約注文…", "条件で進める…", "取引終了"])
         self.assertFalse(menu.actions()[-1].isEnabled())
         self.assertFalse(self.win.action_box.isVisible())
         practice.ask_funds()  # 始める前に資金を決める

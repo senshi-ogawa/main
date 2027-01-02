@@ -169,6 +169,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 ("取引開始日", lambda: self.date_edit.setFocus()),
                 ("次の日へ →", practice.next_day), ("買い (b)", lambda: practice.add_order(1)),
                 ("売り (s)", lambda: practice.add_order(-1)), ("何もしない", practice.clear_order),
+                ("予約注文 (r)", lambda: self.open_action("reserve")), ("条件で進める (j)", practice.ask_run),
                 ("理由メモ (m)", practice.open_memo), ("入金", practice.ask_deposit),
                 ("取引を終了", practice.ask_end), ("取引の一覧", practice.choose_session)):
             r.add_button(page, text, action)
@@ -504,6 +505,7 @@ class MainWindow(QtWidgets.QMainWindow):
         box.buttons["back"].clicked.connect(practice.previous_day)
         box.buttons["buy"].clicked.connect(lambda: box.open("buy"))
         box.buttons["sell"].clicked.connect(lambda: box.open("sell"))
+        box.run.clicked.connect(practice.ask_run)
         box.finish.clicked.connect(practice.end_practice)
         box.resized.connect(lambda: box.place(self.action_pos.x(), self.action_pos.y()))
         box.cancel.clicked.connect(practice.clear_order)
@@ -580,6 +582,8 @@ class MainWindow(QtWidgets.QMainWindow):
         menu.addSeparator()
         menu.addAction("ここを練習開始日とする", lambda: practice.start_at(date))
         menu.addAction("架空資金の入金…", practice.ask_funds)
+        menu.addAction("予約注文…", lambda: self.open_action("reserve")).setEnabled(practice.active)
+        menu.addAction("条件で進める…", practice.ask_run).setEnabled(practice.active)
         menu.addAction("取引終了", practice.ask_end).setEnabled(practice.active)
         return menu
 
