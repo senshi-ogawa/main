@@ -9,6 +9,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from .. import drawings as dr
 from .floating_box import FloatingBox
 from .shape_layer import PEN_STYLES, paint_shape
+from . import fonts
 
 ICON_SIZE = QtCore.QSize(34, 24)
 ICON_COLUMNS = 10
@@ -181,7 +182,7 @@ class DrawBox(FloatingBox):
         b = QtWidgets.QPushButton(text)
         b.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
         b.setAutoDefault(False)
-        b.setStyleSheet(
+        fonts.style(b,
             "QPushButton { background:white; color:black; border:1px solid #999; border-radius:6px;"
             "font-size:13px; padding:4px 10px; }"
             "QPushButton:hover { background:#dbeafe; border-color:#1f6fc4; }"
@@ -195,7 +196,7 @@ class DrawBox(FloatingBox):
         for part in (title, *parts):
             if isinstance(part, str):
                 label = QtWidgets.QLabel(part)
-                label.setStyleSheet("color:black; font-size:13px;")
+                fonts.style(label, "color:black; font-size:13px;")
                 if part is title:
                     label.setMinimumWidth(56)
                 part = label
@@ -232,7 +233,7 @@ class DrawBox(FloatingBox):
         slider.setFixedWidth(150)
         text = QtWidgets.QLabel("0%")
         text.setMinimumWidth(40)
-        text.setStyleSheet("color:black; font-size:13px;")
+        fonts.style(text, "color:black; font-size:13px;")
         slider.valueChanged.connect(lambda v: text.setText(f"{v}%"))
         slider.valueChanged.connect(lambda v: self._send(name, v, not slider.isSliderDown()))
         slider.sliderReleased.connect(lambda: self._send(name, slider.value()))

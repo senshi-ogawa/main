@@ -37,6 +37,7 @@ from .practice_files import PracticeFiles
 from .ribbon import Ribbon
 from .symbol_list import STAR, SymbolModel
 from .time_bar import TimeBar
+from . import fonts
 
 LAYOUT_VERSION = 2  # ボックスの作りを変えたら上げる (前の配置は読まずに初期配置にする)
 ROOT = Path(__file__).resolve().parents[2]
@@ -73,6 +74,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.stats = PatternStats.load(db.parent)
         self.settings = QtCore.QSettings(str(db.parent / "window.ini"),
                                          QtCore.QSettings.Format.IniFormat)
+        fonts.apply(fonts.nearest(self.settings.value("font_scale", fonts.DEFAULT)))  # 部品を作る前に
 
         self.setWindowTitle("株取引練習アプリ")
         self.resize(1360, 860)
@@ -116,21 +118,36 @@ class MainWindow(QtWidgets.QMainWindow):
         self.reload()
         (self.chart if self.practice.session else self.search).setFocus()
 
+    # --- 文字の大きさ ---
+
+    def _title_font(self) -> None:
+        font = QtGui.QFont(QtWidgets.QApplication.font())
+        font.setPointSizeF(font.pointSizeF() * 1.4)
+        font.setBold(True)
+        self.title.setFont(font)
+
+    def set_font_scale(self, value: float) -> None:
+        """画面の文字だけを拡大・縮小する。次に開いたときも同じ大きさにする。"""
+        fonts.apply(value)
+        self.settings.setValue("font_scale", fonts.scale)
+        self._title_font()
+        self.practice.refresh()
+        self.practice.show_forecast()
+        self.update_action_box()
+        self.status.setText(f"文字の大きさ：{fonts.scale:.0%}（⌘+ で大きく、⌘- で小さく、⌘0 で元に戻ります。Windows では Ctrl）")
+
     # --- 画面の組み立て ---
 
     def _build_top(self) -> None:
         bar = FlowBox(gap=12)
         row = bar.flow
         self.title = QtWidgets.QLabel()
-        font = self.title.font()
-        font.setPointSizeF(font.pointSizeF() * 1.4)
-        font.setBold(True)
-        self.title.setFont(font)
+        self._title_font()
         self.title.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         row.addWidget(self.title)
         self.star = QtWidgets.QToolButton()
         self.star.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
-        self.star.setStyleSheet("QToolButton { border:none; font-size:20px; color:#e0a000; }")
+        fonts.style(self.star, "QToolButton { border:none; font-size:20px; color:#e0a000; }")
         self.star.clicked.connect(lambda: self.toggle_favorite(self.current))
         row.addWidget(self.star)
         row.right_from = 2  # 題名は左、残りは右に寄せる
@@ -158,6 +175,11 @@ class MainWindow(QtWidgets.QMainWindow):
         QtGui.QShortcut(QtGui.QKeySequence(QtGui.QKeySequence.StandardKey.Save), self,
                         lambda: self.documents.ask_save())
         QtGui.QShortcut(QtGui.QKeySequence("Ctrl+Shift+S"), self, self.ask_ai)  # Mac では ⌘⇧S
+        # 文字の大きさ。Mac では ⌘+ ⌘- ⌘0
+        for keys, direction in ((("Ctrl++", "Ctrl+=", "Ctrl+;"), 1), (("Ctrl+-",), -1), (("Ctrl+0",), 0)):
+            for key in keys:
+                QtGui.QShortcut(QtGui.QKeySequence(key), self, lambda d=direction: self.set_font_scale(
+                    fonts.step(fonts.scale, d) if d else fonts.DEFAULT))
         self.update_button = r.add_button(page, "株価データの更新", self._toggle_update)
         practice = self.practice
         r.add_button(page, "記録ファイルの保存", practice.export_record)
@@ -227,6 +249,10 @@ class MainWindow(QtWidgets.QMainWindow):
         r.add_button(page, "銘柄一覧の表示切り替え",
                      lambda: self.dock.setVisible(not self.dock.isVisible()))
         r.add_button(page, "配置を初期状態に戻す", self.reset_layout)
+        r.add_label(page, "文字の大きさ")
+        r.add_button(page, "文字を大きく", lambda: self.set_font_scale(fonts.step(fonts.scale, 1)))
+        r.add_button(page, "文字を小さく", lambda: self.set_font_scale(fonts.step(fonts.scale, -1)))
+        r.add_button(page, "元の大きさ", lambda: self.set_font_scale(fonts.DEFAULT))
         page = r.add_page("ノート")
         r.add_button(page, "予想の手法", practice.edit_techniques)
         r.add_button(page, "手法の型", practice.edit_methods)
