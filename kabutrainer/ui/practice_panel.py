@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from PySide6 import QtCore, QtWidgets
 
+from .. import outlook as ol
 from .. import technique as tq
 
 
@@ -110,6 +111,7 @@ class PracticePanel(QtWidgets.QWidget):
         inside.addLayout(levels)
         inside.addWidget(around, 1)
         self.tabs.addTab(page, "節目と予想")
+        self._build_outlook()
         self.tabs.addTab(self.history, "売買の履歴")
         self.show_advice(True)
 
@@ -133,6 +135,34 @@ class PracticePanel(QtWidgets.QWidget):
         layout.addLayout(bottom)
         layout.addWidget(self.tabs, 1)
 
+    def _build_outlook(self) -> None:
+        self.outlook = QtWidgets.QLabel()
+        self.outlook.setTextFormat(QtCore.Qt.TextFormat.RichText)
+        self.outlook.setWordWrap(True)
+        self.outlook.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop)
+        self.outlook.setContentsMargins(6, 6, 6, 6)
+        self.outlook.setStyleSheet("background:white; color:#222;")
+        around = QtWidgets.QScrollArea()
+        around.setWidgetResizable(True)
+        around.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        around.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        around.setWidget(self.outlook)
+        self.outlook_days = QtWidgets.QComboBox()
+        self.outlook_days.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        for days in ol.HORIZONS:
+            self.outlook_days.addItem(f"{days}日後まで", days)
+        self.advice3 = _button("")
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(self.outlook_days, 1)
+        row.addWidget(self.advice3)
+        self.outlook_page = QtWidgets.QWidget()
+        inside = QtWidgets.QVBoxLayout(self.outlook_page)
+        inside.setContentsMargins(0, 2, 0, 0)
+        inside.setSpacing(2)
+        inside.addLayout(row)
+        inside.addWidget(around, 1)
+        self.tabs.addTab(self.outlook_page, "今後の見通し")
+
     def show_advice(self, on: bool) -> None:
-        for b in (self.advice, self.advice2):
+        for b in (self.advice, self.advice2, self.advice3):
             b.setText("助言を隠す (a)" if on else "助言を出す (a)")
