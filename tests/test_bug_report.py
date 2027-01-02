@@ -22,7 +22,7 @@ from kabutrainer import rules as rl
 from kabutrainer.chart_data import ChartData
 from kabutrainer.ui import fonts
 from kabutrainer.ui.costs_dialog import CostsDialog
-from kabutrainer.ui.main_window import MainWindow
+from kabutrainer.ui.main_window import MainWindow, tell_unsaved
 from kabutrainer.ui.practice_files import SaveDialog
 from kabutrainer.ui.rules_dialog import Operand
 
@@ -78,6 +78,36 @@ class TestSplit(unittest.TestCase):
                                 (2000, 2000, None), (2000, 1985, None), (2000, 1913.7, None), (2000, 0, None)):
             self.assertEqual(pr.split_ratio(old, new), times, (old, new))
 
+    def changed(self, s, factor, only=None):
+        """記録した後に、株価が 1/factor に直された（only があれば、その日だけ）。"""
+        closes = {d: c for d, c in s.basis}
+        return lambda date: None if date not in closes else \
+            pr.Bar(date, 0, 0, 0, closes[date] / (factor if only in (None, date) else 1), 0)
+
+    def test_one_corrected_day_is_not_a_split(self):
+        s, b = tp.session(), tp.bars([2000] * 9)
+        for _ in range(6):
+            s.advance(b, 0, "", pr.Costs())
+        self.assertEqual(len(s.basis), pr.BASIS)
+        self.assertEqual(s.split_since(self.changed(s, 2)), 2)
+        self.assertEqual(s.split_since(self.changed(s, 1.05)), Fraction(21, 20))
+        self.assertIsNone(s.split_since(self.changed(s, 1)))
+        self.assertIsNone(s.split_since(self.changed(s, 2001 / 1801, s.current)))
+        self.assertIsNone(s.split_since(self.changed(s, 2, s.current)))
+
+    def test_old_record_with_reserves_only(self):
+        s, b = tp.session(cash=5_000_000), tp.bars([2000] * 9)
+        s.place(300, pr.LIMIT, 1999, "open", pr.Costs())
+        s.advance(b, 0, "", pr.Costs())
+        s.basis = []
+        half = {x.date.isoformat(): pr.Bar(x.date, x.open / 2, x.high / 2, x.low / 2, x.close / 2, 1) for x in b}
+        self.assertEqual(s.split_since(half.get), 2)
+        self.assertIsNone(s.split_since({x.date.isoformat(): x for x in b}.get))
+
+    def test_record_of_the_version_before(self):
+        data = {**tp.session().to_dict(), "basis": ["2026-01-05", 2000.0], "version": 5}
+        self.assertEqual(pr.Session.from_dict(data).basis, [["2026-01-05", 2000.0]])
+
     def test_money_does_not_change(self):
         s, b, costs = tp.session(cash=5_000_000), tp.bars([2000, 2000, 2000, 2100, 2200, 2200]), pr.Costs()
         s.advance(b, 300, "", costs, mode="open")
@@ -128,6 +158,15 @@ with mock.patch.object(mw, "MainWindow", side_effect=AssertionError), \\
         mock.patch.object(QtWidgets.QMessageBox, "information") as told:
     assert mw.run(Path(sys.argv[1]) / "p.sqlite3") == 0
 assert "すでに開いています" in told.call_args[0][2]
+lock.unlock()
+(Path(sys.argv[1]) / "app.lock").write_text("")     # 中身のない鍵が残っていても、開ける
+with mock.patch.object(mw, "MainWindow", side_effect=KeyError("開いた")):
+    try:
+        mw.run(Path(sys.argv[1]) / "p.sqlite3")
+    except KeyError:
+        pass
+    else:
+        raise AssertionError("開けない")
 """
         import tempfile
         with tempfile.TemporaryDirectory() as folder:
@@ -217,6 +256,7 @@ class TestScreen(tp.TestPracticeScreen):
         chart._changed()
         chart._select(chart.shapes[0])
         a, b = QtCore.QPointF(5, 120), QtCore.QPointF(5, 150)
+        chart._sweeping = True
         chart._drag = chart.shapes[0], None, chart.shapes[0].positions(chart.data.dates)
         chart._swept(True, a, b, False, False)
         self.assertEqual(chart.shapes[0].points[0][1], 150)
@@ -236,6 +276,98 @@ class TestScreen(tp.TestPracticeScreen):
         s.advance(b, 0, "", costs, rate)
         text = pr.export_text(s, b, costs, rate_of=rate)
         self.assertIn("最終の損益: +153,000円", text)   # 1,000通貨 × (2.12 - 1.10) × 150円
+
+    def halve(self):
+        store = self.win.practice.store
+        store.write_bars("7203.T", [type(b)(b.date, b.open / 2, b.high / 2, b.low / 2, b.close / 2, b.volume * 2)
+                                    for b in store.bars("7203.T")], replace_all=True)
+
+    def test_split_found_before_moving(self):
+        for move in ("next_day", "previous_day", "jump", "run"):
+            with self.subTest(move):
+                self.start()
+                practice = self.win.practice
+                practice.set_order(1, 300, "open")
+                practice.next_day()
+                profit = practice.session.profit(*practice.latest_price(), practice.costs)
+                self.halve()                                    # 更新の途中で、画面はまだ読み直していない
+                if move in ("next_day", "previous_day"):
+                    getattr(practice, move)()
+                    self.assertIn("2倍", self.warnings[-1])
+                else:
+                    with self.assertRaisesRegex(ValueError, "2倍"):
+                        practice.jump(practice.bars(practice.session, False)[-2].date) if move == "jump" \
+                            else practice.run_until(jp.Conditions(most=2))
+                self.assertEqual((len(practice.session.days), practice.holdings(1)[0][1]), (1, 600))
+                self.assertAlmostEqual(practice.session.profit(*practice.latest_price(), practice.costs), profit)
+                practice.close_session()
+
+    def test_old_file_after_a_split_does_not_pile_up(self):
+        self.start()
+        files, practice, path = self.win.documents, self.win.practice, self.db.parent / "a.kabu"
+        practice.set_order(1, 300, "open")
+        practice.next_day()
+        files.save(path)
+        self.halve()
+        for _ in range(3):
+            files.open(path)
+            self.assertEqual(practice.holdings(1)[0][1], 600)
+        self.assertEqual(len(practice.files.load_all()), 1)
+
+    def test_deposit_after_going_back_is_not_lost(self):
+        self.start()
+        files, practice, path = self.win.documents, self.win.practice, self.db.parent / "a.kabu"
+        practice.next_day()
+        practice.next_day()
+        files.save(path)
+        practice.previous_day()
+        practice.deposit(500_000)
+        files.open(path)
+        self.assertEqual(sorted(len(s.deposits) for s in practice.files.load_all()), [1, 2])
+
+    def test_short_of_money_is_told_after_many_days(self):
+        for move in ("jump", "run"):
+            with self.subTest(move):
+                self.start()
+                practice = self.win.practice
+                practice.set_order(1, 1_000_000, "open")
+                with mock.patch.object(practice, "_warn_near_order") as near:
+                    if move == "jump":
+                        practice.jump(practice.bars(practice.session, False)[-2].date)
+                    else:
+                        practice.run_until(jp.Conditions(most=3))
+                self.assertIn("資金が足りず", near.call_args[0][0])
+                practice.close_session()
+
+    def test_two_notes_in_one_balloon(self):
+        with mock.patch.object(self.win.practice, "_warn_near_order") as near:
+            self.win.practice._tell([("あ（い）", "1"), ("う", "2")])
+        near.assert_called_once()
+        self.assertEqual(near.call_args[0][0], "あ、う")
+        self.assertIn("<b>う</b><br>2", near.call_args[0][1])
+
+    def test_escape_while_choosing_a_range(self):
+        self.start()
+        chart = self.win.chart
+        a, b = QtCore.QPointF(5, 120), QtCore.QPointF(15, 150)
+        for tool in ("", dr.LINE):
+            chart.set_tool(tool)
+            chart._swept(True, a, b, True, False)
+            chart.release()
+            chart._swept(True, a, b, False, False)
+            chart._swept(True, a, b, False, True)
+            self.assertEqual((chart.selection, chart.shapes, chart.draft), (None, [], None))
+        chart._swept(True, a, b, True, True)
+        self.assertIsNotNone(chart.selection)                    # 次のドラッグは、ふつうに使える
+
+    def test_unsaved_change_is_told(self):
+        with mock.patch.object(QtWidgets.QMessageBox, "warning") as told:
+            hook = tell_unsaved(self.win, lambda *a: None)
+            hook(ValueError, ValueError("x"), None)
+            told.assert_not_called()
+            hook(PermissionError, PermissionError("だめ"), None)
+            hook(PermissionError, PermissionError("だめ"), None)
+        told.assert_called_once()
 
     def test_failed_save_is_told_once_and_practice_goes_on(self):
         self.start()
@@ -271,7 +403,7 @@ class TestScreen(tp.TestPracticeScreen):
         practice.set_order(1, 300, "open")
         practice.next_day()
         self.win.show()
-        for scale, size in ((2.0, (1280, 745)), (1.8, (1366, 728)), (1.4, (900, 710)), (1.0, (1280, 800))):
+        for scale, size in ((2.0, (900, 710)), (2.0, (1280, 745)), (1.8, (1366, 728)), (1.4, (900, 710)), (1.0, (1280, 800))):
             self.win.set_font_scale(scale)
             self.win.resize(*size)
             for _ in range(3):
@@ -279,7 +411,8 @@ class TestScreen(tp.TestPracticeScreen):
             for button in (*box.buttons.values(), box.reserve, box.run, box.cancel, box.finish):
                 bottom = button.mapTo(self.win.chart, QtCore.QPoint(0, button.height())).y()
                 self.assertLessEqual(bottom, self.win.chart.height(), (scale, button.text()))
-        for room in (186, 400, 800):                            # Windows のいちばん小さい窓では、186 しか残らない
+            self.assertLessEqual(box.width(), self.win.chart.width(), scale)
+        for room in (150, 186, 400, 800):                            # Windows のいちばん小さい窓では、186 しか残らない
             with mock.patch.object(self.win.chart, "height", return_value=room):
                 box.fit()
             self.assertLessEqual(box.finish.geometry().bottom(), room)

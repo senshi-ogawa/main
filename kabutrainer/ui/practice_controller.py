@@ -182,38 +182,57 @@ class PracticeController(QtCore.QObject):
             raise ValueError("円に換算するためのドル円のデータがありません。")
         return bars[-1].open if opening else bars[-1].close
 
+    def _bars_near(self, s: pr.Session, start: dt.date, end: dt.date) -> list:
+        try:
+            return self.store.hours(s.symbol, start, end) if s.hourly else self.store.bars(s.symbol, start, end)
+        except KeyError:
+            return []
+
+    def split_times(self, s: pr.Session):
+        """記録した後の株式分割の倍率。なければ None。"""
+        def bar(date: str):
+            found = self._bars_near(s, hr.parse(date), hr.parse(date))
+            return found[0] if found else None
+
+        return s.split_since(bar)
+
+    def adapt(self, s: pr.Session) -> None:
+        """株式分割で直された株価に、記録の株数と値段を合わせる。次に気づくための目印も付け直す。"""
+        times = self.split_times(s)
+        if times is not None:
+            s.split(times)
+        if times is not None or len(s.basis) < 3:
+            now = s.current_date
+            s.basis = [[b.date.isoformat(), b.close]
+                       for b in self._bars_near(s, now - dt.timedelta(days=30), now)[-pr.BASIS:]]
+
     def match_split(self) -> str:
         """記録した後に株式分割で株価が直されていたら、練習の株数と値段も合わせる。利用者への知らせを返す。"""
         s = self.session
         if not self.active or s.fx:
             return ""
-
-        def bar(date: str):
-            day = hr.parse(date)
-            try:
-                found = self.store.hours(s.symbol, day, day) if s.hourly else self.store.bars(s.symbol, day, day)
-            except KeyError:
-                return None
-            return found[0] if found else None
-
-        times = s.split_since(bar)
+        times, before = self.split_times(s), s.basis
         if times is not None:
             try:
                 self.files.keep_copy(s, "before-split")
             except OSError:
                 return ""       # 元の記録を残せないうちは、変えない
-            s.split(times)
             self.clear_order()
-        now = bar(s.current)
-        basis = [s.current, now.close] if now else []
-        if basis and (times is not None or not s.basis):
-            s.basis = basis
+        self.adapt(s)
+        if times is not None or s.basis != before:
             self.save(s)
         if times is None:
             return ""
         return (f"{s.code} {s.name} は、株式分割（または併合）で過去の株価が直されました。\n"
                 f"練習の株数を{float(times):g}倍に、買値や予約注文の値段を{float(1 / times):.4g}倍に合わせました。損益は変わりません。\n"
                 "チャートに描いた線は、前の値段のままです。必要なら描き直してください。")
+
+    def _check_split(self) -> None:
+        """株価の更新の途中でも、進む前に株式分割を見る。合わせたときは、進まずに ValueError で知らせる。"""
+        text = self.match_split()
+        if text:
+            self.window.reload(keep_width=True)
+            raise ValueError(text)
 
     def save(self, session: pr.Session) -> None:
         """練習を記録する。書き込めないときは知らせて、練習は続けられるようにする。"""
@@ -251,7 +270,7 @@ class PracticeController(QtCore.QObject):
         day = first.date.isoformat()
         session = pr.Session(symbol.symbol, symbol.code, symbol.name, symbol.kind, symbol.unit,
                              start=day, current=day, method=self.book.method, interval=interval,
-                             basis=[day, first.close])
+                             basis=[[b.date.isoformat(), b.close] for b in bars if b.date <= first.date][-pr.BASIS:])
         session.deposit(amount)
         self.save(session)
         self._open(session, keep_width)
@@ -475,7 +494,7 @@ class PracticeController(QtCore.QObject):
             if chosen:
                 result = md.review(s, bars, self.costs, chosen, order, self.order_mode, self.rate, history=False)
                 method = md.to_html(chosen, result, order, "通貨" if s.fx else "株", self.show_advice)
-        if self.method_days:
+        if self.method_days and self.show_advice:
             kept = sum(not broken for broken in self.method_days.values())
             note += f"{'<br>' if note else ''}型どおりだった日：{len(self.method_days)}{'本' if s.hourly else '日'}のうち{kept}{'本' if s.hourly else '日'}"
         self.panel.position.setText(fonts.sized(self.words(ps.to_html(s, view, after, note, method, self.show_advice))))
@@ -677,24 +696,41 @@ class PracticeController(QtCore.QObject):
         if not self.active:
             return
         try:
+            self._check_split()
             day = self.advance()
         except ValueError as e:
             self.warn(str(e))
             return
+        rejected = self._rejected_note(day)
         symbol = self.symbol()
         same = self.window.current and self.window.current.symbol == self.session.symbol
         self.window.current = symbol
         self.window.reload(keep_width=bool(same))
         self.window.chart.setFocus()
-        self._report_reserves()
+        done = self._settled_text(self.session.current)
+        if done:
+            self.window.status.setText("予約注文: " + "／".join(done))
         if day.rejected:
             self.window.status.setText(f"注文は約定しませんでした: {day.rejected}")
-            lack = self.session.shortage(day.order, day.mode, day.price, day.rate, self.costs, credit=day.credit)
-            self._warn_near_order(
-                "資金が足りず、約定しませんでした" if lack else "約定しませんでした",
-                self._funds_text(1 if day.order > 0 else -1, lack, "始値で計算", day.credit)
-                if lack else day.rejected, 15)
-        self._warn_margin_call()
+        self._tell(rejected + self._reserve_note() + self._margin_note())
+
+    def _tell(self, notes: List[tuple]) -> None:
+        """(題, 文章) の知らせを、1つの吹き出しにまとめて出す。"""
+        if len(notes) == 1:
+            self._warn_near_order(*notes[0], 15)
+        elif notes:
+            self._warn_near_order("、".join(title.split("（")[0] for title, _text in notes),
+                                  "<br><br>".join(f"<b>{title}</b><br>{text}" for title, text in notes), 20)
+
+    def _rejected_note(self, day: pr.Day) -> List[tuple]:
+        """約定しなかった注文の知らせ。その足へ進んだ直後に作る。"""
+        if not day.rejected:
+            return []
+        lack = self.session.shortage(day.order, day.mode, day.price, day.rate, self.costs, credit=day.credit)
+        if lack:
+            return [("資金が足りず、約定しませんでした",
+                     self._funds_text(1 if day.order > 0 else -1, lack, "始値で計算", day.credit))]
+        return [("約定しませんでした", day.rejected)]
 
     def margin_text(self) -> str:
         """信用の建玉があるときの、保証金と維持率の1行。なければ空。"""
@@ -711,19 +747,19 @@ class PracticeController(QtCore.QObject):
             text += f"（維持率が{self.costs.margin_keep:g}%を下回っています：追証）"
         return text
 
-    def _warn_margin_call(self) -> None:
-        """信用の維持率が最低を下回ったら、知らせる。練習なので、建玉を勝手に決済はしない。"""
+    def _margin_note(self) -> List[tuple]:
+        """信用の維持率が最低を下回ったときの知らせ。練習なので、建玉を勝手に決済はしない。"""
         s = self.session
         if s is None or s.fx:
-            return
+            return []
         m = s.account(self.costs).margin(*self.latest_price())
-        if m.ratio is not None and m.ratio < self.costs.margin_keep:
-            need = m.value * self.costs.margin_rate / 100 - m.deposit
-            self._warn_near_order(
-                "追証です（保証金維持率が足りません）",
-                f"維持率は <b>{m.ratio:.1f}%</b> で、最低の {self.costs.margin_keep:g}% を下回りました。<br>"
-                f"本当の取引なら、入金（約{need:,.0f}円で委託保証金率の{self.costs.margin_rate:g}%に戻ります）か、"
-                "建玉の決済が求められます。<br>練習では、建玉はそのまま残します。", 15)
+        if m.ratio is None or m.ratio >= self.costs.margin_keep:
+            return []
+        need = m.value * self.costs.margin_rate / 100 - m.deposit
+        return [("追証です（保証金維持率が足りません）",
+                 f"維持率は <b>{m.ratio:.1f}%</b> で、最低の {self.costs.margin_keep:g}% を下回りました。<br>"
+                 f"本当の取引なら、入金（約{need:,.0f}円で委託保証金率の{self.costs.margin_rate:g}%に戻ります）か、"
+                 "建玉の決済が求められます。<br>練習では、建玉はそのまま残します。")]
 
     # --- 予約注文と、条件で進める ---
 
@@ -736,6 +772,7 @@ class PracticeController(QtCore.QObject):
         """操作の箱からの予約注文。次の足から、値段に届けば約定する。誤りは ValueError。"""
         if not self.active:
             raise ValueError("練習を始めてください。")
+        self._check_split()
         r = self.session.place(side * qty, kind, price, mode, self.costs, self.panel.memo.text(), credit)
         self.save(self.session)
         self.window.status.setText(f"予約しました: {self.reserve_label(r)}")
@@ -775,15 +812,11 @@ class PracticeController(QtCore.QObject):
                 out.append(f"{self.reserve_label(r)}は終了（{r.why}）")
         return out
 
-    def _report_reserves(self) -> None:
-        """進んだ足で約定した予約注文を知らせる。"""
-        done = self._settled_text(self.session.current)
-        if done:
-            self.window.status.setText("予約注文: " + "／".join(done))
+    def _reserve_note(self) -> List[tuple]:
+        """今の足で約定しなかった予約注文の知らせ。"""
         failed = [r for r in self.session.settled_on(self.session.current) if r.rejected]
-        if failed:
-            self._warn_near_order("予約注文が約定しませんでした",
-                                  "<br>".join(f"{self.reserve_label(r)}：{r.rejected}" for r in failed), 15)
+        return [("予約注文が約定しませんでした",
+                 "<br>".join(f"{self.reserve_label(r)}：{r.rejected}" for r in failed))] if failed else []
 
     def conditions(self) -> jp.Conditions:
         try:
@@ -799,6 +832,7 @@ class PracticeController(QtCore.QObject):
         """条件のどれかが起きるまで進む。入力中の注文は最初の足で出す。(進んだ本数, 止まった理由)。"""
         if not self.active:
             raise ValueError("練習を始めてください。")
+        self._check_split()
         s = self.session
         bars = self.bars(s, False)
         chart = self.window.chart
@@ -812,7 +846,7 @@ class PracticeController(QtCore.QObject):
             upto = [b for b in bars if b.date <= today][-400:]  # 先の足は渡さない
             return jp.check(conditions, self._settled_text(session.current), shapes, averages, upto)
 
-        self.advance(bars)
+        rejected = self._rejected_note(self.advance(bars))
         reason = stop(s)
         count = 1
         if not reason and conditions.most > 1:
@@ -825,11 +859,7 @@ class PracticeController(QtCore.QObject):
         step = "本" if s.hourly else "日"
         text = f"{count:,}{step}進み、{hr.full(s.current)} で止まりました（{reason}）"
         self.window.status.setText(text)
-        failed = [r for r in s.settled_on(s.current) if r.rejected]
-        if failed:
-            self._warn_near_order("予約注文が約定しませんでした",
-                                  "<br>".join(f"{self.reserve_label(r)}：{r.rejected}" for r in failed), 15)
-        self._warn_margin_call()
+        self._tell(rejected + self._reserve_note() + self._margin_note())
         return count, reason
 
     def ask_run(self) -> None:
@@ -853,6 +883,7 @@ class PracticeController(QtCore.QObject):
         if not self.active:
             return
         try:
+            self._check_split()
             self.session.back()
         except ValueError as e:
             self.warn(str(e))
@@ -865,13 +896,16 @@ class PracticeController(QtCore.QObject):
 
     def jump(self, date: dt.date) -> int:
         """date まで進む。途中は「何もしない」。進んだ足の数を返す。"""
-        count, done = 0, []
+        if self.active:
+            self._check_split()
+        count, done, notes = 0, [], []
         bars = self.bars(self.session, False) if self.active else []
         end = hr.end_of_day(date, self.session.fx) if self.hourly else date
         bars = [b for b in bars if self.session.current_date < b.date <= end]
         try:
             for _bar in bars:
-                self.advance(bars, save=False)
+                day = self.advance(bars, save=False)
+                notes += self._rejected_note(day)
                 count += 1
                 done += [f"{hr.full(self.session.current)} {text}" for text in self._settled_text(self.session.current)]
         finally:
@@ -881,10 +915,10 @@ class PracticeController(QtCore.QObject):
         self.window.reload()
         if done:
             self.window.status.setText("予約注文: " + "／".join(done))
-            self._warn_near_order("途中で、予約注文に動きがありました", "<br>".join(map(escape, done[:10]))
-                                  + (f"<br>ほか{len(done) - 10}件" if len(done) > 10 else ""), 15)
+            notes.append(("途中で、予約注文に動きがありました", "<br>".join(map(escape, done[:10]))
+                          + (f"<br>ほか{len(done) - 10}件" if len(done) > 10 else "")))
         if self.active:
-            self._warn_margin_call()
+            self._tell(notes + self._margin_note())
         return count
 
     def deposit(self, amount: float) -> None:

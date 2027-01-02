@@ -537,7 +537,6 @@ class MainWindow(QtWidgets.QMainWindow):
     def resizeEvent(self, ev) -> None:
         super().resizeEvent(ev)
         if hasattr(self, "action_box"):
-            QtCore.QTimer.singleShot(0, self.action_box, self.action_box.fit)
             QtCore.QTimer.singleShot(0, self.draw_box,
                                      lambda: self.draw_box.place(self.draw_pos.x(), self.draw_pos.y()))
 
@@ -1243,6 +1242,21 @@ class MainWindow(QtWidgets.QMainWindow):
         super().closeEvent(event)
 
 
+def tell_unsaved(window: QtWidgets.QWidget, usual=sys.__excepthook__):
+    """書き込めなかった誤りを、画面で1回だけ知らせる処理。ほかの誤りは、これまでどおり記録に出す。"""
+    told = []
+
+    def hook(kind, error, trace) -> None:
+        usual(kind, error, trace)
+        if issubclass(kind, OSError) and not told:
+            told.append(error)
+            QtWidgets.QMessageBox.warning(
+                window, APP_TITLE, "今の変更を保存できませんでした。このまま閉じると、残らないことがあります。\n"
+                f"ディスクの空きと、データのフォルダに書き込めるかを確かめてください。\n{error}")
+
+    return hook
+
+
 def run(db: Path) -> int:
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
     app.setApplicationName(APP_TITLE)
@@ -1251,13 +1265,17 @@ def run(db: Path) -> int:
         app.setWindowIcon(QtGui.QIcon(str(icon)))  # Dock・タスクバー・ウィンドウのアイコン
     lock = QtCore.QLockFile(str(db.parent / "app.lock"))
     lock.setStaleLockTime(0)        # 時間では外さない。前回が異常終了していれば、Qt が見分けて外す
-    if not lock.tryLock(300) and lock.error() == QtCore.QLockFile.LockError.LockFailedError:
+    locked = lock.tryLock(300)
+    if not locked and not lock.getLockInfo()[0] and lock.removeStaleLockFile():
+        locked = lock.tryLock(300)  # 電源が切れたなどで中身のない鍵。使っているアプリはない
+    if not locked and lock.error() == QtCore.QLockFile.LockError.LockFailedError:
         QtWidgets.QMessageBox.information(
             None, APP_TITLE, f"{APP_TITLE} は、すでに開いています。\n"
             "2つ同時に使うと、練習の記録が古いほうで上書きされるため、1つだけ開けるようにしています。")
         return 0
     window = MainWindow(db, auto_refresh=True)
     window.file_mode = True
+    sys.excepthook = tell_unsaved(window)
     window.show()
     QtCore.QTimer.singleShot(300, window.start_up)
     return app.exec()
