@@ -1,0 +1,58 @@
+name: Windows installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["windows-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: 部品を入れる
+        run: pip install -r requirements.txt pyinstaller
+      - name: 自動テスト
+        shell: pwsh
+        run: |
+          $jobs = Get-ChildItem tests\test_*.py | ForEach-Object {
+            $name = $_.BaseName
+            Start-ThreadJob -ThrottleLimit 4 -Name $name { & python -m unittest discover -s tests -p "$using:name.py" 2>&1 | Out-String; if ($LASTEXITCODE) { throw $using:name } }
+          }
+          $jobs | Wait-Job -Timeout 600 | Out-Null
+          $jobs | ForEach-Object { "== $($_.Name): $($_.State)"; Receive-Job $_ -ErrorAction Continue }
+          if ($jobs | Where-Object State -ne "Completed") { exit 1 }
+      - name: アプリにまとめる
+        run: pyinstaller --noconfirm packaging/windows/kabutrainer.spec
+      - name: インストーラーを作る
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $iscc /Qp "/DAppVersion=1.0.${{ github.run_number }}" packaging\windows\installer.iss
+          if ($LASTEXITCODE) { exit 1 }
+          Get-Item dist\KabuTrainer-Setup.exe | Select-Object Name, Length
+          (Get-FileHash dist\KabuTrainer-Setup.exe).Hash
+      - name: 入れて、動かして、消す
+        shell: pwsh
+        run: packaging\windows\check.ps1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: check
+          path: check
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v7
+        with:
+          name: KabuTrainer-Setup
+          path: dist/KabuTrainer-Setup.exe
+          archive: false  # ZIP にせず、そのままの1ファイルで受け取れるようにする
