@@ -1208,6 +1208,9 @@ class MainWindow(QtWidgets.QMainWindow):
 def run(db: Path) -> int:
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
     app.setApplicationName("株取引練習アプリ")
+    icon = Path(__file__).resolve().parents[1] / "assets" / "app_icon.png"
+    if icon.exists():
+        app.setWindowIcon(QtGui.QIcon(str(icon)))  # Dock・タスクバー・ウィンドウのアイコン
     window = MainWindow(db, auto_refresh=True)
     window.file_mode = True
     window.show()
