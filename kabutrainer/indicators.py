@@ -124,6 +124,73 @@ def stochastics(high, low, close, period: int, smooth: int, d_period: int):
     return k, sma(k, d_period)
 
 
+def atr(high: np.ndarray, low: np.ndarray, close: np.ndarray, period: int) -> np.ndarray:
+    """1日の平均の値幅。前の日の終値との差も値幅に入れる。"""
+    before = np.concatenate([close[:1], close[:-1]])
+    return sma(np.maximum(high, before) - np.minimum(low, before), period)
+
+
+ZIGZAG_PERCENT = 5.0  # ジグザグの標準の値幅 (%)。StockCharts などの一般的な初期値
+
+
+@dataclass(frozen=True)
+class Turn:
+    bar: int      # 頂点の足
+    price: float  # 山はその足の高値、谷はその足の安値
+    kind: int     # 山 1 / 谷 -1
+    found: int    # 頂点と決まった足。この足の安値 (高値) で、反対へ percent% 以上動いた
+
+
+def zigzag_turns(high: np.ndarray, low: np.ndarray, percent: float = ZIGZAG_PERCENT):
+    """一般的なジグザグの頂点。(決まった頂点の一覧, まだ決まっていない最後の頂点)。
+
+    ローソク足では高値と安値を使う (StockCharts の定義)。
+    - 山の後に、より高い高値が出たら、山をそこへ移す。
+    - 山から percent% 以上安い安値が出たら、山が決まり、その安値が次の谷の候補になる。
+    - 同じ足で両方が起きたら、今の向きを優先して山を移す。谷も上下を逆にして同じ。
+    最後の頂点は、後の値動きで動くので未確定として返す。どの頂点も、その日までの株価だけで決まる。
+    """
+    rate = percent / 100.0
+    out: List[Turn] = []
+    way = 0  # 0: まだ向きがない、1: 山を探している (上げの波)、-1: 谷を探している
+    top = bottom = None
+    top_i = bottom_i = 0
+    for i in range(len(high)):
+        h, l = float(high[i]), float(low[i])
+        if not (np.isfinite(h) and np.isfinite(l)) or h <= 0 or l <= 0:
+            continue
+        if way >= 0 and (top is None or h > top):
+            top, top_i = h, i
+        if way <= 0 and (bottom is None or l < bottom):
+            bottom, bottom_i = l, i
+        if way >= 0 and top_i < i and l <= top * (1 - rate):
+            out.append(Turn(top_i, top, 1, i))
+            way, bottom, bottom_i = -1, l, i
+        elif way <= 0 and bottom_i < i and h >= bottom * (1 + rate):
+            out.append(Turn(bottom_i, bottom, -1, i))
+            way, top, top_i = 1, h, i
+    pending = (Turn(top_i, top, 1, -1) if way > 0 else Turn(bottom_i, bottom, -1, -1) if way < 0 else None)
+    return out, pending
+
+
+def _between(n: int, points: Sequence[Turn]) -> np.ndarray:
+    """points の山と谷を直線で結んだ値。結ばない足は NaN。"""
+    out = np.full(n, np.nan)
+    for a, b in zip(points, points[1:]):
+        out[a.bar:b.bar + 1] = np.linspace(a.price, b.price, b.bar - a.bar + 1)
+    if len(points) == 1:
+        out[points[0].bar] = points[0].price
+    return out
+
+
+def zigzag(data: ChartData, percent: float):
+    """チャートに描く2本: 決まった波と、まだ決まっていない最後の波。"""
+    turns, pending = zigzag_turns(data.high, data.low, percent)
+    done = _between(len(data), turns)
+    open_leg = _between(len(data), turns[-1:] + [pending]) if turns and pending else np.full(len(data), np.nan)
+    return done, open_leg
+
+
 @dataclass(frozen=True)
 class Param:
     key: str
@@ -139,7 +206,7 @@ class Line:
     label: str
     color: str
     width: float = 1.5
-    style: str = "line"  # line / dots / bars
+    style: str = "line"  # line / dash / dots / bars
 
 
 @dataclass(frozen=True)
@@ -187,6 +254,11 @@ SPECS: Dict[str, Spec] = {s.key: s for s in (
           Line("先行スパンB", "#a0522d", 1.0), Line("遅行スパン", "#8a4fc0", 1.0)),
          lambda d, p: ichimoku(d.high, d.low, d.close, _n(p, "tenkan"), _n(p, "kijun"), _n(p, "senkou")),
          lambda p: f"一目均衡表（{_n(p, 'tenkan')}・{_n(p, 'kijun')}・{_n(p, 'senkou')}）"),
+    Spec("zigzag", "ジグザグ（山と谷の折り返し）", OVERLAY,
+         (Param("percent", "頂点から反対へ動いたら折り返しと見る値幅（%）", ZIGZAG_PERCENT, 0.1, 50.0, 1),),
+         (Line("決まった波", "#d4006a", 2.0), Line("まだ決まっていない波", "#d4006a", 2.0, "dash")),
+         lambda d, p: zigzag(d, p["percent"]),
+         lambda p: f"ジグザグ（{p['percent']:g}%）"),
     Spec("volume", "出来高", PANE, (), (Line("出来高", "#9a9a9a", 1.0, "bars"),),
          lambda d, p: [d.volume], lambda p: "出来高"),
     Spec("rsi", "RSI", PANE, (_period(14),), (Line("RSI", "#8a4fc0"),),
@@ -244,7 +316,7 @@ class Indicator:
 
 # 画面での並べ方: (まとまりの名前, 説明, インジケータ)
 GROUPS = (
-    ("トレンド系", "流れの向きや強さを見るインジケータです。ローソク足に重なります。", ("sma", "ema", "wma", "bb", "sar", "ichimoku")),
+    ("トレンド系", "流れの向きや強さを見るインジケータです。ローソク足に重なります。", ("sma", "ema", "wma", "bb", "sar", "ichimoku", "zigzag")),
     ("オシレーター系", "買われすぎ、売られすぎや、勢いの変化を見るインジケータです。チャートの下に出ます。", ("rsi", "macd", "stoch")),
     ("出来高系", "売買された株数を見るインジケータです。チャートの下に出ます。", ("volume",)),
 )
@@ -278,4 +350,4 @@ def defaults() -> List[Indicator]:
     out = [Indicator.new("sma", period=n) for n in (5, 25, 75)]
     for ind, color in zip(out, ("#e08a00", "#2c9a57", "#8a4fc0")):
         ind.colors = [color]
-    return out + [Indicator.new("volume")]
+    return out + [Indicator.new("zigzag"), Indicator.new("volume")]

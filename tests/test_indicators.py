@@ -66,3 +66,30 @@ class TestIndicators(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestZigzag(unittest.TestCase):
+    def test_follows_the_usual_definition(self):
+        # 高値と安値で測る。山は、より高い高値へ移り、5%以上安い安値で決まる
+        high = A(100, 104, 103, 106, 102, 100.6, 99, 103, 105, 104.5, 99.5)
+        low = high - 1
+        turns, pending = ind.zigzag_turns(high, low, 5.0)
+        self.assertEqual([(t.bar, t.price, t.kind, t.found) for t in turns],
+                         [(0, 99.0, -1, 1), (3, 106.0, 1, 5), (6, 98.0, -1, 7), (8, 105.0, 1, 10)])
+        self.assertEqual((pending.bar, pending.price, pending.kind), (10, 98.5, -1))
+        # 同じ足で新しい高値と5%の下げが両方起きたら、今の向きを優先して山を移す
+        turns, _ = ind.zigzag_turns(A(100, 110, 120), A(99, 109, 100), 5.0)
+        self.assertEqual([(t.bar, t.kind) for t in turns], [(0, -1)])
+
+    def test_turns_never_change_with_later_prices(self):
+        rng = np.random.default_rng(3)
+        close = 1000 * np.exp(np.cumsum(rng.normal(0, 0.02, 600)))
+        high, low = close * 1.01, close * 0.99
+        full, _ = ind.zigzag_turns(high, low)
+        self.assertGreater(len(full), 5)
+        kinds = [t.kind for t in full]
+        self.assertTrue(all(a != b for a, b in zip(kinds, kinds[1:])))
+        for k in (100, 300, 599):
+            part, pending = ind.zigzag_turns(high[:k], low[:k])
+            self.assertEqual(part, [t for t in full if t.found < k])
+            self.assertTrue(pending is None or pending.bar < k)

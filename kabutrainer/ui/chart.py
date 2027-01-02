@@ -50,6 +50,7 @@ HINT_GLOW = "#ffe600"      # その下に敷く明るい帯
 PIN_COLOR = "#333333"     # クリックした日に残る縦の線
 MAGNET = 14              # 吸着する距離 (画素)
 UNDO_LIMIT = 50
+MAX_TURN_LABELS = 80     # ジグザグの山と谷に価格を書く数 (新しい方から)
 GRAB = 7                 # 図形の線からこの画素数以内なら選べる
 AXIS_WIDTH = 76
 BODY = 0.35              # 足の幅の半分
@@ -308,6 +309,7 @@ class ChartView(QtWidgets.QWidget):
         self.reserves: list = []            # 予約注文 (値段, 札の文字, 買い +1 / 売り -1)
         self.reserve_lines: list = []
         self.level_pos = LEVEL_POS          # その札の左右の位置 (0〜1)
+        self.advice_zigzag = False          # ジグザグの手法を選んでいるか
         self.advice_lines: list = []        # 予想の手法の節目 (価格, 名前, 重なった数, 重要度)
         self.advice_ranges: list = []       # 予想レンジ (下, 上, 何日後)
         self.advice_items: list = []
@@ -540,6 +542,10 @@ class ChartView(QtWidgets.QWidget):
             self.price.addItem(item, ignoreBounds=True)
             self.advice_items.append(item)
 
+        if self.advice_zigzag and not any(i.key == "zigzag" for i in self.indicators):
+            spec = ind.SPECS["zigzag"]
+            for item in self._zigzag_lines(ind.ZIGZAG_PERCENT, [l.color for l in spec.lines], [l.width for l in spec.lines]):
+                add(item, 0.5)
         for price, name, count, level in self.advice_lines:
             name = words(name, self.data.hourly)
             # 重要なほど太く濃く。参考の線は細い点線にして目立たせない
@@ -667,11 +673,60 @@ class ChartView(QtWidgets.QWidget):
                 pane.plot.addItem(pg.ScatterPlotItem(ok, y[ok], size=width, pen=None,
                                                      brush=pg.mkBrush(color)))
             else:
-                pane.plot.plot(np.arange(len(y)), y, pen=pg.mkPen(color, width=width),
-                               connect="finite")
+                pen = pg.mkPen(color, width=width)
+                if line.style == "dash":
+                    pen.setStyle(QtCore.Qt.PenStyle.DashLine)
+                pane.plot.plot(np.arange(len(y)), y, pen=pen, connect="finite")
             pane.series.append(y)
         if indicator.key == "ichimoku":
             self._draw_cloud(pane, values[2], values[3])
+        if indicator.key == "zigzag":
+            self._draw_turns(pane, indicator)
+
+    def _draw_turns(self, pane: Pane, indicator: ind.Indicator) -> None:
+        for item in self._turn_items(indicator.params["percent"], indicator.colors, indicator.widths):
+            pane.plot.addItem(item, ignoreBounds=True)
+
+    def _turn_items(self, percent: float, colors, widths) -> list:
+        """ジグザグの山と谷に、点と価格を付ける。まだ決まっていない最後の1つは「未確定」と書く。"""
+        d = self.data
+        turns, pending = ind.zigzag_turns(d.high, d.low, percent)
+        marks = [(t, True) for t in turns[-MAX_TURN_LABELS:]] + ([(pending, False)] if turns and pending else [])
+        items = []
+        for t, done in marks:
+            color = colors[0 if done else 1]
+            text = f"{'山' if t.kind > 0 else '谷'} {t.price:,.{self.decimals}f}" + ("" if done else "（未確定）")
+            label = pg.TextItem(text, color=color, anchor=(0.5, 1.2) if t.kind > 0 else (0.5, -0.2))
+            label.setPos(t.bar, t.price)
+            items.append(label)
+        if marks:
+            items.append(pg.ScatterPlotItem([t.bar for t, _ in marks], [t.price for t, _ in marks], size=7,
+                                            pen=pg.mkPen("#ffffff", width=1),
+                                            brush=[pg.mkBrush(colors[0 if done else 1]) for _, done in marks]))
+        return items
+
+    def _zigzag_lines(self, percent: float, colors, widths) -> list:
+        """ジグザグの線だけ (指標を出していないとき、手法の図として描く)。"""
+        items = []
+        for y, color, width, dash in zip(ind.zigzag(self.data, percent), colors, widths, (False, True)):
+            pen = pg.mkPen(color, width=width)
+            if dash:
+                pen.setStyle(QtCore.Qt.PenStyle.DashLine)
+            items.append(pg.PlotDataItem(np.arange(len(y)), y, pen=pen, connect="finite"))
+        return items + self._turn_items(percent, colors, widths)
+
+    def set_advice_zigzag(self, on: bool) -> None:
+        """ジグザグの手法を選んでいる間は、指標を出していなくてもジグザグを描く。"""
+        if on != self.advice_zigzag:
+            self.advice_zigzag = on
+            self._draw_advice()
+
+    def _turn_text(self, indicator: ind.Indicator, i: int) -> str:
+        """i 本目の足の日に分かっていた、直近の山と谷。"""
+        d = self.data
+        turns, _ = ind.zigzag_turns(d.high[:i + 1], d.low[:i + 1], indicator.params["percent"])
+        parts = [f"{'山' if t.kind > 0 else '谷'} {t.price:,.{self.decimals}f}" for t in reversed(turns[-2:])]
+        return "直近の " + "・".join(parts) if parts else "まだ折り返しがありません"
 
     @staticmethod
     def _draw_cloud(pane: Pane, a: np.ndarray, b: np.ndarray) -> None:
@@ -1264,7 +1319,9 @@ class ChartView(QtWidgets.QWidget):
         for indicator, values in zip(self.indicators, self.values):
             if indicator.spec.place != ind.OVERLAY:
                 continue
-            if len(indicator.spec.lines) == 1:
+            if indicator.key == "zigzag":
+                legend.append(colored(indicator.colors[0], f"{indicator.title}：" + self._turn_text(indicator, i)))
+            elif len(indicator.spec.lines) == 1:
                 legend.append(colored(indicator.colors[0], f"{indicator.title}：")
                               + named(indicator, values, lambda v: price(v) if np.isfinite(v) else "-"))
             else:  # 線が何本もあるインジケータは、1行ずつ使う
