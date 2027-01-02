@@ -8,14 +8,14 @@ from typing import List, Optional, Tuple
 
 import numpy as np
 
-from . import indicators as ind
+from . import averages as av
 from .analysis import AVERAGE, CANDLE, DOWN, FLAT, LEVEL, UP, Finding, zigzag
 from .chart_data import ChartData
 
 YEAR = 250
 RISING, FALLING = "高値と安値を切り上げる足の並び", "高値と安値を切り下げる足の並び"
 STRONG, WEAK, MIXED = "上げが優勢な足の並び", "下げが優勢な足の並び", "方向の定まらない足の並び"
-FLOW, NEAR = "25日線と75日線の並び", "5日線と25日線の並び"
+FLOW, NEAR = "移動平均線の並び（大きな流れ", "移動平均線の並び（目先"   # 後に、線の名前が続く
 ABOVE, BELOW = "上の節目", "下の節目"
 NOW = (RISING, FALLING, STRONG, WEAK, MIXED, FLOW, NEAR)
 
@@ -44,22 +44,26 @@ def candles(d: ChartData) -> List[Finding]:
     return [Finding(CANDLE, name, score, side, text, "次の足が、最後の足の高値と安値のどちらを抜けるかを確認。", box)]
 
 
-def averages(d: ChartData) -> List[Finding]:
-    """5日・25日・75日線の並び。長い2本を大きな流れ、短い2本を目先と見る。"""
+def averages(d: ChartData, chosen: av.Lines = av.STANDARD) -> List[Finding]:
+    """移動平均線の並び。長い2本を大きな流れ、短い2本を目先と見る。2本だけなら、大きな流れだけを見る。"""
     last = len(d) - 1
-    if last < 80:
-        return []
-    m5, m25, m75 = (ind.sma(d.close, n) for n in (5, 25, 75))
+    values = [x.values(d.close) for x in chosen]
+    pairs = [(FLOW, len(chosen) - 2, "大きな流れ")] + ([(NEAR, 0, "目先の流れ")] if len(chosen) > 2 else [])
     out = []
-    for name, short, long, what in ((FLOW, m25, m75, "大きな流れ"), (NEAR, m5, m25, "目先の流れ")):
+    for name, n, what in pairs:
+        short, long = values[n], values[n + 1]
+        if last < 5 or not np.isfinite([short[last - 5], long[last - 5]]).all():
+            continue
         side = int(np.sign(short[last] - long[last]))
         if not side:
             continue
+        a, b, word = chosen[n].label, chosen[n + 1].label, "上" if side > 0 else "下"
         agree = sum(side * (m[last] - m[last - 5]) > 0 for m in (short, long))
-        lines = [[(i, float(m[i])) for i in range(last - 20, last + 1) if np.isfinite(m[i])] for m in (short, long)]
-        out.append(Finding(AVERAGE, name, 50 + 20 * agree, side,
-                           f"短い線が長い線の{'上' if side > 0 else '下'}にあり、{what}は{'上' if side > 0 else '下'}向きです。"
-                           f"2本のうち{agree}本が同じ向きに進んでいます。", "2本の線が近づいてこないかを確認。", [], lines))
+        lines = [[(i, float(m[i])) for i in range(max(0, last - 20), last + 1) if np.isfinite(m[i])]
+                 for m in (short, long)]
+        out.append(Finding(AVERAGE, f"{name}：{a}と{b}）", 50 + 20 * agree, side,
+                           f"{a}が{b}の{word}にあり、{what}は{word}向き。2本のうち{agree}本が同じ向きに進んでいます。",
+                           "2本の線が近づいてこないかを確認。", [], lines))
     return out
 
 
@@ -114,9 +118,9 @@ def levels(d: ChartData) -> List[Finding]:
     return out
 
 
-def read(d: ChartData) -> List[Finding]:
+def read(d: ChartData, lines: av.Lines = av.STANDARD) -> List[Finding]:
     """最後の足での並びと節目。位置は d の何本目かで返す。"""
-    found = candles(d) + averages(d)
+    found = candles(d) + averages(d, lines)
     shift = max(0, len(d) - YEAR)
     for f in levels(d):
         f.lines = [[(i + shift, v) for i, v in line] for line in f.lines]

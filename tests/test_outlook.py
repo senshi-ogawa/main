@@ -10,6 +10,8 @@ import numpy as np
 from test_practice import TestPracticeScreen, TOYOTA  # QT_QPA_PLATFORM もここで決まる
 
 from kabutrainer import analysis as an
+from kabutrainer import averages as av
+from kabutrainer import indicators as ind
 from kabutrainer import lineup as lu
 from kabutrainer import outlook as ol
 from kabutrainer import reasons as rs
@@ -136,7 +138,62 @@ class TestLineup(unittest.TestCase):
         self.assertIsNotNone(ol.read(walk(900), 20, 400))
 
 
+class TestAverages(unittest.TestCase):
+    @staticmethod
+    def shown(*periods, key="sma"):
+        return [ind.Indicator.new(key, period=p) for p in periods] + [ind.Indicator.new("volume")]
+
+    def test_pick(self):
+        for periods, want in (((75, 5, 25), (5, 25, 75)), ((10, 20), (10, 20)), ((30,), (1, 30)), ((), (5, 25, 75)),
+                              ((5, 10, 25, 75, 200), (5, 25, 200)), ((20, 20), (1, 20))):
+            self.assertEqual(tuple(x.period for x in av.pick(self.shown(*periods))), want)
+        self.assertEqual(av.pick(self.shown(5, 25, 75)), av.STANDARD)
+        self.assertEqual(av.pick(self.shown(9, key="ema"))[1].label, "EMA 9日線")
+
+    def test_methods_use_the_chosen_periods(self):
+        d = walk(1500)
+        for items in (self.shown(10, 20, 60), self.shown(13, 26, key="ema"), self.shown(30), self.shown(300, 400, 500)):
+            lines = av.pick(items)
+            look = ol.read(d, 20, lines=lines)
+            names = "".join(r.name + r.why for r in look.used if r.tier == rs.AVERAGES)
+            self.assertIn(lines[1].label, names)
+            self.assertNotRegex(names, r"(?<!\d)(5|25|75)日線")
+            at = ol.examine(d, 1499, lines=lines)                     # 切り出して計算しても、チャートの線と同じ値
+            for f in at.findings:
+                if f.name.startswith(lu.FLOW):
+                    for line, x in zip(f.lines, lines[-2:]):
+                        self.assertAlmostEqual(line[-1][1] / x.values(d.close)[-1], 1, 3)
+
+    def test_standard_names_match_the_bundled_record(self):
+        keys = PatternStats.load(Path("/なし")).data["patterns"]
+        names = {f"{f.name}|{f.direction}" for s in range(30) for f in an.analyze(walk(400, s), 340, 399).findings
+                 if f.category == an.AVERAGE}
+        self.assertTrue(names and names <= set(keys), names - set(keys))
+
+
 class TestOutlookScreen(TestPracticeScreen):
+    def test_follows_the_lines_on_the_chart(self):
+        d = walk(900)
+        self.win.store.write_bars(TOYOTA.symbol, [
+            Bar(*x, 1000) for x in zip(d.dates, d.open, d.high, d.low, d.close)], replace_all=True)
+        self.pick("7203")
+        p = self.win.practice
+        p.start(d.dates[700], 1_000_000)
+        self.assertIn("5日線・25日線・75日線（チャートの設定）", p.panel.outlook.text())
+        self.win.chart.selection = (600, 700)
+        self.win.analyze_selection()
+        self.win.set_indicators(TestAverages.shown(12, 48))
+        self.assertIsNone(self.win.analysis)                     # 前の線での結果は閉じる
+        for text in (p.panel.outlook.text(), p.panel.position.text()):
+            self.assertIn("12日線", text)
+            self.assertIn("48日線", text)
+            self.assertNotIn("75日線", text)
+        self.win.chart.selection = (600, 650)
+        self.win.analyze_selection()
+        self.assertNotIn("75日線", self.win.analysis.text())
+        self.win.set_indicators([])
+        self.assertIn("チャートに線がない", p.panel.outlook.text())
+
     def test_analysis_with_the_latest_bar_is_the_same_forecast(self):
         d = walk(900)
         self.win.store.write_bars(TOYOTA.symbol, [
