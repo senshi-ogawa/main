@@ -336,6 +336,7 @@ class ChartView(QtWidgets.QWidget):
         self.pinned: Optional[dt.date] = None  # 縦の線を残している日
         self._layer: Optional[ShapeLayer] = None
         self.limit = None  # これより先に描いた図形を出さない時刻。None なら最後の足まで
+        self._sweeping = False      # ドラッグの途中か
         self._drag_off = False      # 図形を動かしている途中で取りやめた。指を離すまで何もしない
         self._drag = None  # 動かしている図形: (図形, 動かす点の番号, 始めの位置)
         self.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
@@ -913,13 +914,14 @@ class ChartView(QtWidgets.QWidget):
     def release(self) -> bool:
         """描画の道具、選んだ範囲、縦の線、図形の選択をすべて解除する。何もなければ False。"""
         found = bool(self.tool or self.selection or self.pinned or self.selected)
+        if self._sweeping:              # ドラッグの途中。指を離すまでの動きは使わない
+            self._drag_off, self.draft = True, None
         if self._drag is not None:      # 動かしかけの図形は、元の位置に戻す
             shape = self._drag[0]
             n = next((i for i, s in enumerate(self.shapes) if s is shape), None)
             if n is not None and n < len(self._before):
                 shape.points = list(self._before[n].points)
                 self._draw_shapes()
-            self._drag_off = True
         self._drag = None
         if self.tool:
             self.set_tool("")
@@ -1043,6 +1045,7 @@ class ChartView(QtWidgets.QWidget):
     def _swept(self, main: bool, start, now, first: bool, last: bool) -> None:
         if not self.data:
             return
+        self._sweeping = not last
         if first:
             self._drag_off = False
         if self._drag_off:

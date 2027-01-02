@@ -30,7 +30,8 @@ from .data.store import Bar
 from .hourly import DAY, HOUR, NAMES, parse, shown, words
 from .rules import NG, OK, Rulebook, Series, notes_text, violations
 
-FORMAT_VERSION = 5   # 2: 1時間足の練習 (Session.interval)  3: 予約注文 (Session.reserves)  4: 信用取引 (credit)  5: 株式分割の目印 (Session.basis)
+BASIS = 5            # 株式分割に気づくために、終値を覚えておく足の数
+FORMAT_VERSION = 6   # 2: 1時間足の練習 (Session.interval)  3: 予約注文 (Session.reserves)  4: 信用取引 (credit)  5, 6: 株式分割の目印 (Session.basis)
 
 # (代金の上限, 手数料)。上限を超えたら最後の段の金額。2026年10月に確認した参考値
 FEE_PRESETS: Dict[str, List[List[int]]] = {
@@ -301,7 +302,7 @@ class Session:
     interval: str = DAY     # 何の足で進めるか
     undone: int = 0         # 「1日戻る」を使った回数
     reserves: List[Reserve] = field(default_factory=list)  # 予約注文。置いた順
-    basis: list = field(default_factory=list)  # [足の日付, そのときの終値]。後で株価と比べ、株式分割に気づくため
+    basis: list = field(default_factory=list)  # 直近の [足の日付, そのときの終値]。後で株価と比べ、株式分割に気づくため
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     version: int = FORMAT_VERSION
 
@@ -400,7 +401,7 @@ class Session:
             day.rejected = self._reject_reason(day, costs)
         self.days.append(day)
         self.current = nxt.date.isoformat()
-        self.basis = [self.current, nxt.close]
+        self.basis = ([x for x in self.basis if x[0] < self.current] + [[self.current, nxt.close]])[-BASIS:]
         self._fill_reserves(nxt, costs, rate)
         return day
 
@@ -505,14 +506,36 @@ class Session:
     def split_since(self, price_at: Callable[[str], Optional[Bar]]) -> Optional[Fraction]:
         """記録した後に株式分割で株価が直されていたら、株数が何倍になったか。なければ None。
 
-        price_at は、その日付の今の足。目印のない前の版の記録では、約定した始値で比べる。
+        price_at は、その日付の今の足。1日だけの株価の訂正を分割とみなさないよう、何日分かを比べる。
         """
         if self.fx or self.ended:
             return None
-        pairs = [(self.basis[1], price_at(self.basis[0]), "close")] if self.basis else \
-            [(d.price, price_at(d.fill_date), "open") for d in self.days if d.order and d.price]
-        found = {split_ratio(old, getattr(bar, name)) for old, bar, name in pairs if bar is not None}
-        return found.pop() if len(found) == 1 else None  # 食い違うときは、分割とは決めつけない
+        now = [(close, price_at(date)) for date, close in self.basis]
+        ratios = sorted(old / bar.close for old, bar in now if bar is not None and old > 0 and bar.close > 0)
+        if len(ratios) >= 3:
+            middle = ratios[len(ratios) // 2]
+            agree = sum(abs(r / middle - 1) < 0.001 for r in ratios)
+            return split_ratio(middle, 1, (10, 20, 100), 0.001) if agree >= 0.6 * len(ratios) else None
+        # 前の版の記録には、目印がないか1日分だけ。約定した始値でも確かめる
+        fills = [(d.price, price_at(d.fill_date)) for d in self.days if d.order and d.price > 0]
+        ratios += [old / bar.open for old, bar in fills if bar is not None and bar.open > 0]
+        found = {split_ratio(r, 1) for r in ratios}
+        if len(found) == 1:
+            times = found.pop()
+            sure = len(ratios) > 1 or times is None or not 0.83 < times < 1.2
+            return times if sure else None
+        return None if ratios else self._split_by_reserves(price_at)
+
+    def _split_by_reserves(self, price_at: Callable[[str], Optional[Bar]]) -> Optional[Fraction]:
+        """予約注文の約定しかない記録。約定した値段が、その日の値幅に収まる倍率が1つに決まるときだけ返す。"""
+        fills = [(r.fill_price, price_at(r.fill_date)) for r in self.reserves if r.fill_date and r.fill_price > 0]
+        fills = [(price, bar) for price, bar in fills if bar is not None]
+        fits = lambda times: all(bar.low * 0.999 <= price / times <= bar.high * 1.001 for price, bar in fills)
+        if not fills or fits(1):
+            return None
+        usual = [Fraction(n) for n in range(2, 11)] + [Fraction(3, 2)]
+        found = [t for t in usual + [1 / t for t in usual] if fits(t)]
+        return found[0] if len(found) == 1 else None
 
     def split(self, times: Fraction) -> None:
         """株式分割に合わせて、株数を times 倍、値段をその逆にする。代金と損益は変わらない。"""
@@ -661,14 +684,16 @@ class Session:
             if not isinstance(r.get("placed"), str) or not _number(r.get("order")) or not _number(r.get("price")):
                 raise wrong
         basis = data.get("basis", [])
-        if not isinstance(basis, list) or basis and not (
-                len(basis) == 2 and isinstance(basis[0], str) and _number(basis[1])):
+        if isinstance(basis, list) and basis and isinstance(basis[0], str):
+            basis = [basis]         # 版5では1日分だけだった
+        if not isinstance(basis, list) or not all(
+                isinstance(x, list) and len(x) == 2 and isinstance(x[0], str) and _number(x[1]) for x in basis):
             raise wrong
         if not _number(data.get("version", 0)):
             raise wrong
         if data.get("version", 0) > FORMAT_VERSION:
             raise ValueError("新しい版のアプリで作られた記録です。アプリを更新してください。")
-        values = {**data, "version": FORMAT_VERSION}
+        values = {**data, "version": FORMAT_VERSION, "basis": basis}
         values["days"] = [Day(**d) for d in values.get("days", [])]
         values["reserves"] = [Reserve(**r) for r in values.get("reserves", [])]
         if not str(values.get("id", "")).isalnum():  # ファイル名に使うので英数字だけ
@@ -676,13 +701,20 @@ class Session:
         return cls(**values)
 
 
-def split_ratio(old: float, new: float) -> Optional[Fraction]:
-    """株価が old から new に直されたときの、株式分割の倍率 (1株が2株なら 2)。分割とは言えなければ None。"""
-    if not (old > 0 and new > 0) or not math.isfinite(old / new):
+def split_ratio(old: float, new: float, steps: Sequence[int] = (10,), close: float = 0.003) -> Optional[Fraction]:
+    """株価が old から new に直されたときの、株式分割の倍率 (1株が2株なら 2)。分割とは言えなければ None。
+
+    steps は分母の上限で、簡単な比から順に試す。close は許す食い違い。
+    """
+    if not (old > 0 and new > 0) or not math.isfinite(old / new) or abs(old / new - 1) < 0.01:
         return None
     ratio = old / new
-    near = Fraction(ratio).limit_denominator(10) if ratio >= 1 else 1 / Fraction(1 / ratio).limit_denominator(10)
-    return near if near != 1 and abs(near / ratio - 1) < 0.003 else None  # 小さな訂正は分割ではない
+    for most in steps:
+        near = Fraction(ratio).limit_denominator(most) if ratio >= 1 \
+            else 1 / Fraction(1 / ratio).limit_denominator(most)
+        if near != 1 and abs(near / ratio - 1) < close:
+            return near
+    return None
 
 
 def _number(value) -> bool:
@@ -785,14 +817,22 @@ class SessionFiles:
                 continue
         return out
 
-    def put_aside(self, session: Session) -> bool:
-        """session を記録すると、もっと先へ進めた記録が消えるときは、別の練習として残す。残したら True。"""
+    def put_aside(self, session: Session, adapt: Callable[[Session], object] = lambda s: None) -> bool:
+        """session を記録すると、そこにない操作の記録が消えるときは、別の練習として残す。残したら True。
+
+        adapt は、比べる前に古い記録を今の株価に合わせる処理（株式分割）。
+        """
         old = next((s for s in self.load_all() if s.id == session.id), None)
         if old is None:
             return False
-        same = replace(old, basis=session.basis) == session
-        if same or (not old.ended and len(old.days) < len(session.days)
-                    and old.days == session.days[:len(old.days)]):
+        seen = Session.from_dict(old.to_dict())
+        adapt(seen)
+        seen.basis = session.basis
+        ids = {r.id for r in session.reserves}
+        if seen == session or (not seen.ended and len(seen.days) < len(session.days)
+                               and seen.days == session.days[:len(seen.days)]
+                               and all(x in session.deposits for x in seen.deposits)
+                               and all(r.id in ids for r in seen.reserves)):
             return False        # 同じか、session のほうが先へ進んでいる
         self.save(replace(old, id=uuid.uuid4().hex))
         return True

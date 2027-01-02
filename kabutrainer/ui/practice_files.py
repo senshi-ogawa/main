@@ -405,7 +405,10 @@ class PracticeFiles(QtCore.QObject):
         w.shape_book.replace(drawings)
         w.chart.release()
         w.chart.forget_undo()
-        aside = session is not None and p.files.put_aside(session)
+        split = p.split_times(session) if session is not None else None
+        if split is not None:
+            p.adapt(session)
+        aside = session is not None and p.files.put_aside(session, p.adapt)
         if session is not None:
             p.save(session)
         p._open(session)
@@ -413,7 +416,8 @@ class PracticeFiles(QtCore.QObject):
         self._restore_view(data.get("view") or {})
         self.mark_clean()
         w.status.setText(f"「{path.stem}」を開きました。"
-                         + ("これより先へ進めた記録は、別の練習として「取引の一覧」に残しました。" if aside else ""))
+                         + ("これより先へ進めた記録は、別の練習として「取引の一覧」に残しました。" if aside else "")
+                         + (f"株式分割に合わせて、株数を{float(split):g}倍にしました。" if split is not None else ""))
 
     def _restore_view(self, view: dict) -> None:
         p, w = self.practice, self.window

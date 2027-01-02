@@ -193,7 +193,7 @@ class ActionBox(FloatingBox):
             label.setTextFormat(QtCore.Qt.TextFormat.RichText)
             label.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
             label.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.compact = 0        # 場所が足りないときの詰め方。1 は小さめ、2 は主なボタンも横1列
+        self.compact = 0        # 場所が足りないときの詰め方。1 は小さめ、2 は主なボタンも横1列、3 はほかのボタンも1列
         self.money = QtWidgets.QBoxLayout(QtWidgets.QBoxLayout.Direction.TopToBottom)
         self.money.setSpacing(6)
         self.money.addWidget(self.total)
@@ -215,7 +215,7 @@ class ActionBox(FloatingBox):
                 "QPushButton:pressed { padding-top:3px; }")
             grid.addWidget(button, n // 2, n % 2)
             self.buttons[name] = button
-        more = QtWidgets.QHBoxLayout()
+        more = self.more = QtWidgets.QHBoxLayout()
         more.setSpacing(8)
         self.reserve = _button("予約注文", lambda: self.open("reserve" if self.page != "reserve" else ""))
         self.reserve.setToolTip("指値・逆指値の注文を置きます。値段に届いた足の中で約定します")
@@ -239,7 +239,7 @@ class ActionBox(FloatingBox):
         layout.addLayout(more)
         layout.addLayout(self.area)
         layout.addWidget(self.order)
-        ends = QtWidgets.QHBoxLayout()  # 横に並べて、建玉を出す場所を空ける
+        ends = self.ends = QtWidgets.QHBoxLayout()  # 横に並べて、建玉を出す場所を空ける
         ends.setSpacing(8)
         ends.addWidget(self.cancel, 1)
         ends.addWidget(self.finish, 1)
@@ -574,10 +574,12 @@ class ActionBox(FloatingBox):
             self.grid.setSpacing(4 if compact else 8)
             for button in (self.reserve, self.run, self.cancel, self.finish):
                 button.setMinimumHeight(28 if compact else 34)
-            columns = 4 if compact == 2 else 2
+            columns = 4 if compact >= 2 else 2
             for n, button in enumerate(self.buttons.values()):
-                button.setMinimumSize(100 if compact == 2 else 140, 38 if compact else 48)
+                button.setMinimumSize(100 if compact >= 2 else 140, 38 if compact else 48)
                 self.grid.addWidget(button, n // columns, n % columns)
+            for button in (self.cancel, self.finish):
+                (self.more if compact == 3 else self.ends).addWidget(button, 1)
             for label, shown in list(self._money.items()):
                 self._show_money(label, *shown)
         fonts.restyle(self, self._limit())
@@ -591,7 +593,7 @@ class ActionBox(FloatingBox):
             self.area.itemAt(i).widget().show()
         self.held.setFixedHeight(0)  # ほかの部品の高さを先に決め、残りを建玉に使う
         room = self.parentWidget().height()
-        for level in (0, 1, 2):     # 「買う」「売る」などが画面の外に出ないように詰める
+        for level in (0, 1, 2, 3):     # 「買う」「売る」などが画面の外に出ないように詰める
             hint = self._arrange(level)
             if hint.height() <= room:
                 break
