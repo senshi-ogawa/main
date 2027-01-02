@@ -184,9 +184,9 @@ class MainWindow(QtWidgets.QMainWindow):
         r.add_button(page, "全消去", self.ask_clear_shapes)
         self._show_tool(self.chart.tool)
         self._show_shape_style()
-        page = r.add_page("指標")
+        page = r.add_page("インジケータ")
         self.indicator_buttons = {}
-        self._put_away: dict = {}  # ボタンで消した指標。もう一度押すと同じ設定で出す
+        self._put_away: dict = {}  # ボタンで消したインジケータ。もう一度押すと同じ設定で出す
         for name, about, keys in ind.GROUPS:
             label = r.add_label(page, name)
             label.setToolTip(about)
@@ -676,7 +676,7 @@ class MainWindow(QtWidgets.QMainWindow):
             label.setText(f"{name}：{value}")
 
     def settings_dict(self) -> dict:
-        """練習のファイルと、ほかのパソコンへ引き継ぐ設定 (指標、描画の設定、画面の配置など)。"""
+        """練習のファイルと、ほかのパソコンへ引き継ぐ設定 (インジケータ、描画の設定、画面の配置など)。"""
         def encoded(data: QtCore.QByteArray) -> str:
             return bytes(data.toBase64().data()).decode("ascii")
 
@@ -754,7 +754,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _show_help(self, title: str, body: str) -> None:
         QtWidgets.QMessageBox.information(self, title, body)
 
-    # --- 指標 ---
+    # --- インジケータ ---
 
     def _load_indicators(self) -> List[ind.Indicator]:
         try:
@@ -770,7 +770,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._show_indicator_buttons()
 
     def _show_indicator_buttons(self) -> None:
-        """出ている指標のボタンを、押された状態にする。"""
+        """出ているインジケータのボタンを、押された状態にする。"""
         shown = {i.key for i in self.chart.indicators}
         for key, button in self.indicator_buttons.items():
             button.setChecked(key in shown)
@@ -790,7 +790,7 @@ class MainWindow(QtWidgets.QMainWindow):
             else ind.Indicator.new(key)
         if new is None:
             self.status.setText(f"移動平均線は合計{ind.MAX_AVERAGES}本までです。")
-            QtWidgets.QMessageBox.information(self, "指標", self.status.text())
+            QtWidgets.QMessageBox.information(self, "インジケータ", self.status.text())
             return
         self.set_indicators(self.chart.indicators + [new])
 

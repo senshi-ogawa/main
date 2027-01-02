@@ -1,4 +1,4 @@
-"""ローソク足と指標のチャート。
+"""ローソク足とインジケータのチャート。
 
 ホイールで拡大縮小、トラックパッドの横スワイプか Shift + ドラッグで期間を移動する。
 左ドラッグは期間の選択 (網がけと本数の表示)、右クリックはメニュー。
@@ -1226,7 +1226,7 @@ class ChartView(QtWidgets.QWidget):
             if len(indicator.spec.lines) == 1:
                 legend.append(colored(indicator.colors[0], f"{indicator.title}：")
                               + named(indicator, values, lambda v: price(v) if np.isfinite(v) else "-"))
-            else:  # 線が何本もある指標は、1行ずつ使う
+            else:  # 線が何本もあるインジケータは、1行ずつ使う
                 rows.append(f"<b>{indicator.title}</b>&nbsp; " + named(indicator, values, price))
         for pane in self.panes[1:]:
             values = self.values[next(n for n, x in enumerate(self.indicators) if x is pane.indicator)]
@@ -1237,5 +1237,5 @@ class ChartView(QtWidgets.QWidget):
                     pane.indicator, values, lambda v: f"{v:,.2f}" if np.isfinite(v) else "-")
             pane.label.setHtml(f"<span style='color:#444444'>{text}</span>")
         gap = "&nbsp;&nbsp; "
-        # カーソルの位置で行数が変わるとチャートの高さが動くので、行数は指標の数だけで決める
+        # カーソルの位置で行数が変わるとチャートの高さが動くので、行数はインジケータの数だけで決める
         self.info.setText("<br>".join([gap.join(parts), gap.join(legend) or "&nbsp;", *rows]))
