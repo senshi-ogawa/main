@@ -7,7 +7,7 @@ from . import stall
 from .chart_data import ChartData
 from .hourly import full, words
 from .position import price_text
-from .practice import Costs, Session
+from .practice import Costs, Session, lot_name
 from .rules import Method
 
 BARS = 60  # 数字で付ける日数
@@ -61,8 +61,8 @@ def day_name(data: ChartData, i: int, hidden: bool) -> str:
 
 def holdings(session: Session, costs: Costs, price: float, rate: float, hidden: bool) -> str:
     a, unit = session.account(costs), "通貨" if session.fx else "株"
-    lines = [f"- {'買い' if qty > 0 else '売り建て'} {abs(qty):,}{unit}（{price_text(session, cost)}"
-             + ("" if hidden else f"、{full(date)}") + "）" for date, qty, cost, _rate in a.lots] or ["- 建玉なし"]
+    lines = [f"- {lot_name(lot, session.fx)} {abs(lot[1]):,}{unit}（{price_text(session, lot[2])}"
+             + ("" if hidden else f"、{full(lot[0])}") + "）" for lot in a.lots] or ["- 建玉なし"]
     return "\n".join(lines + [f"- 練習を始めてからの全体の損益: {session.profit(price, rate, costs):+,.0f}円"])
 
 

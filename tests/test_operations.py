@@ -56,8 +56,9 @@ class TestLots(unittest.TestCase):
 
 class TestShort(unittest.TestCase):
     def test_short_stock_profit_cash_and_both_sides(self):
-        s, b, costs = session(cash=50_000), bars([100, 100, 120, 80, 80, 80]), pr.Costs()
+        s, b, costs = session(cash=50_000), bars([100, 100, 120, 80, 80, 80]), pr.Costs(margin_min=0)
         s.advance(b, -100, "", costs, mode="open")  # 100円で空売り
+        self.assertEqual(s.days[-1].action, "信用売り")  # 株の空売りは信用売り
         self.assertEqual(s.account(costs).cash, 50_000)  # 建てても現金は動かない
         s.advance(b, 100, "", costs, mode="open")  # 120円で買い (両建て)
         a = s.account(costs)
@@ -65,10 +66,12 @@ class TestShort(unittest.TestCase):
         self.assertEqual(a.equity(120), 38_000 + 12_000 - 2_000)
         s.advance(b, 100, "", costs, mode="close")  # 80円で買い戻し
         a = s.account(costs)
-        self.assertEqual((a.side(1)[0], a.side(-1)[0], a.realized, a.cash), (100, 0, 2000, 40_000))
+        fee = costs.carry(False, 10_000, 3)  # 貸株料。建てた日から買い戻した日まで3日
+        self.assertEqual((a.side(1)[0], a.side(-1)[0], a.realized), (100, 0, 2000))
+        self.assertAlmostEqual(a.cash, 40_000 - fee)
         with self.assertRaises(ValueError):
             s.advance(b, 100, "", costs, mode="close")
-        self.assertIn("担保", s.advance(b, -1000, "", costs, mode="open").rejected)
+        self.assertIn("保証金", s.advance(b, -10_000, "", costs, mode="open").rejected)
 
 
 class TestOperations(TestPracticeScreen):
@@ -168,7 +171,7 @@ class TestOperations(TestPracticeScreen):
             practice.next_day()
         check(2)
         text = box.held.label.text()
-        for part in ("買い 100株", "売り 100株", "で売り建て", "font-size:22px"):
+        for part in ("現物買い 100株", "信用売り 100株", "で信用売り", "font-size:22px"):
             self.assertIn(part, text)
         a = practice.session.account(practice.costs)
         price, rate = practice.latest_price()
@@ -229,7 +232,8 @@ class TestOperations(TestPracticeScreen):
         practice, box = self.win.practice, self.win.action_box
         buttons = box.buttons
         self.assertLess(buttons["back"].x(), buttons["next"].x())
-        buttons["buy"].click()  # 保有がなければ、すぐ株数の欄
+        buttons["buy"].click()
+        box.choices["new"].click()  # 現物で買う
         box.quantity.setValue(200)
         box.choices["ok"].click()
         day = next(b.date for b in practice.store.bars(practice.session.symbol)
@@ -239,6 +243,7 @@ class TestOperations(TestPracticeScreen):
                              f"次の日（{day.month}/{day.day} {'月火水木金土日'[day.weekday()]}）の始値で\n買い 200株")
         buttons["next"].click()
         buttons["buy"].click()
+        box.choices["new"].click()
         box.choices["ok"].click()
         buttons["next"].click()
         lots = practice.holdings(1)
@@ -276,9 +281,9 @@ class TestOperations(TestPracticeScreen):
         self.assertFalse(box.choices["held"].isEnabled())
         box.choices["new"].click()
         box.choices["ok"].click()
-        self.assertIn("新規売り 100", box.order.text())
+        self.assertIn("信用売り 100", box.order.text())
         box.buttons["next"].click()
-        self.assertEqual(practice.session.days[-1].action, "新規売り")
+        self.assertEqual(practice.session.days[-1].action, "信用売り")
         self.assertEqual(len(practice.holdings(-1)), 1)
         box.buttons["buy"].click()
         box.choices["cover"].click()
@@ -286,6 +291,7 @@ class TestOperations(TestPracticeScreen):
         box.buttons["next"].click()
         a = practice.session.account(practice.costs)
         self.assertEqual((a.lots, a.realized), ([], -100))  # 始値が1円ずつ上がるので損
+        self.assertGreater(a.interest, 0)                   # 貸株料
 
     def test_short_of_funds_is_shown_by_the_quantity(self):
         self.start()
@@ -293,11 +299,11 @@ class TestOperations(TestPracticeScreen):
         balloon = practice.balloon
         price = practice.latest_price()[0]
         cash = practice.session.account(practice.costs).cash
-        most = int(cash / price) // 100 * 100
         for name, word in (("sell", "売れる"), ("buy", "買える")):
+            share = 0.3 if name == "sell" else 1  # 信用売りは代金の30%の保証金で建てる
+            most = int(cash / (price * share)) // 100 * 100
             box.buttons[name].click()
-            if name == "sell":
-                box.choices["new"].click()
+            box.choices["new"].click()
             box.quantity.setValue(most)
             self.assertFalse(balloon.isVisible())
             self.assertTrue(box.choices["ok"].isEnabled())
@@ -306,7 +312,7 @@ class TestOperations(TestPracticeScreen):
             self.assertIn("資金が足りません", balloon.text())
             self.assertIn(f"{word}のは、<b>最大 {most:,}株", balloon.text())
             self.assertFalse(box.choices["ok"].isEnabled())
-            box._confirm(-1, "open")
+            box._confirm(*box.asking)
             self.assertEqual(practice.panel.quantity.value(), 0)   # 注文は入らない
             before = balloon.pos()
             box.move(box.x() + 20, box.y())
@@ -314,6 +320,7 @@ class TestOperations(TestPracticeScreen):
             box.open("")
             self.assertFalse(balloon.isVisible())
         box.buttons["buy"].click()
+        box.choices["new"].click()
         box.quantity.setValue(most + 100)
         self.assertTrue(balloon.isVisible())
         practice.deposit(price * 100)                              # 入金すると、そのまま決定できる
@@ -322,7 +329,7 @@ class TestOperations(TestPracticeScreen):
         box.open("")
         most += 100
         # 右下の欄で入れたときも出て、取り消すと消える
-        practice.set_order(-1, most + 100, "open")
+        practice.set_order(-1, most * 10, "open", credit=True)
         self.assertTrue(balloon.isVisible())
         practice.next_day()
         self.assertTrue(practice.session.days[-1].rejected.startswith("資金が足りません"))

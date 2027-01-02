@@ -222,7 +222,7 @@ def write(method: Method, book: Rulebook, sessions: Sequence[Session], bars_of: 
         lines.append(f"- 株価のデータがなく、集計に入れられなかった練習が{skipped}件ある。")
     lines += ["- 過去の株価を使った練習の記録で、実際の売買の成績ではない。",
               "- 型を途中で直した場合も、すべての回を今の型で判定している。",
-              "- 売り建ての金利や貸株料、配当、値幅制限による不成立は計算に入っていない。"]
+              "- 信用の金利と貸株料は設定の率で入れている。逆日歩、配当、値幅制限による不成立は計算に入っていない。"]
     if found:
         lines += ["", "## 1回ごとの記録"]
         if len(found) > DETAILS:
