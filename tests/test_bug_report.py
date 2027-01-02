@@ -198,6 +198,10 @@ class TestScreen(tp.TestPracticeScreen):
             for button in (*box.buttons.values(), box.reserve, box.run, box.cancel, box.finish):
                 bottom = button.mapTo(self.win.chart, QtCore.QPoint(0, button.height())).y()
                 self.assertLessEqual(bottom, self.win.chart.height(), (scale, button.text()))
+        for room in (186, 400, 800):                            # Windows のいちばん小さい窓では、186 しか残らない
+            with mock.patch.object(self.win.chart, "height", return_value=room):
+                box.fit()
+            self.assertLessEqual(box.finish.geometry().bottom(), room)
         self.assertFalse(box.compact)                           # 場所があれば、元の大きさに戻る
         self.win.set_font_scale(1.0)
 

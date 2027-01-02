@@ -193,7 +193,7 @@ class ActionBox(FloatingBox):
             label.setTextFormat(QtCore.Qt.TextFormat.RichText)
             label.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
             label.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.compact = False    # 場所が足りないときの、詰めた並べ方
+        self.compact = 0        # 場所が足りないときの詰め方。1 は小さめ、2 は主なボタンも横1列
         self.money = QtWidgets.QBoxLayout(QtWidgets.QBoxLayout.Direction.TopToBottom)
         self.money.setSpacing(6)
         self.money.addWidget(self.total)
@@ -563,7 +563,7 @@ class ActionBox(FloatingBox):
         """この箱の文字の倍率。詰めるときは、大きくしすぎない。"""
         return min(fonts.scale, COMPACT_SCALE) if self.compact else fonts.scale
 
-    def _arrange(self, compact: bool) -> QtCore.QSize:
+    def _arrange(self, compact: int) -> QtCore.QSize:
         """並べ方を決めて、建玉の欄を除いた大きさを返す。"""
         if compact != self.compact:
             self.compact = compact
@@ -574,8 +574,10 @@ class ActionBox(FloatingBox):
             self.grid.setSpacing(4 if compact else 8)
             for button in (self.reserve, self.run, self.cancel, self.finish):
                 button.setMinimumHeight(28 if compact else 34)
-            for button in self.buttons.values():
-                button.setMinimumHeight(38 if compact else 48)
+            columns = 4 if compact == 2 else 2
+            for n, button in enumerate(self.buttons.values()):
+                button.setMinimumSize(100 if compact == 2 else 140, 38 if compact else 48)
+                self.grid.addWidget(button, n // columns, n % columns)
             for label, shown in list(self._money.items()):
                 self._show_money(label, *shown)
         fonts.restyle(self, self._limit())
@@ -589,13 +591,10 @@ class ActionBox(FloatingBox):
             self.area.itemAt(i).widget().show()
         self.held.setFixedHeight(0)  # ほかの部品の高さを先に決め、残りを建玉に使う
         room = self.parentWidget().height()
-        hint = self._arrange(self.compact)
-        if not self.compact and hint.height() > room:       # 「買う」「売る」などが画面の外に出ないように詰める
-            hint = self._arrange(True)
-        elif self.compact:
-            hint = self._arrange(False)
-            if hint.height() > room:
-                hint = self._arrange(True)
+        for level in (0, 1, 2):     # 「買う」「売る」などが画面の外に出ないように詰める
+            hint = self._arrange(level)
+            if hint.height() <= room:
+                break
         margins = self.layout().contentsMargins()
         self.held.fit(hint.width() - margins.left() - margins.right() - 4, room - hint.height(), self._limit())
         self.layout().invalidate()
