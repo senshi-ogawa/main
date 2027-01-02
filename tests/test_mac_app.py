@@ -1,3 +1,4 @@
+import os
 import plistlib
 import subprocess
 import sys
@@ -42,8 +43,10 @@ class MacAppTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             app = Path(d) / "a.app"
             mac_app.ensure(Path(d) / "nothing", "python3", Path(d) / "launch.log", app)
-            r = subprocess.run([str(app / "Contents" / "MacOS" / "launch")], capture_output=True)
+            env = dict(os.environ, KABU_NO_DIALOG="1")  # Mac で動かしても本物の窓を出さない
+            r = subprocess.run([str(app / "Contents" / "MacOS" / "launch")], capture_output=True, env=env)
             self.assertEqual(r.returncode, 1)
+            self.assertIn("アプリのフォルダが見つかりません", r.stderr.decode("utf-8"))
 
 
 if __name__ == "__main__":

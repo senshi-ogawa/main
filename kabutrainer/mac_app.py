@@ -26,6 +26,10 @@ PY={python}
 LOG={log}
 
 alert() {{
+  if [ -n "$KABU_NO_DIALOG" ]; then  # テストのときは窓を出さない
+    echo "$1" >&2
+    return
+  fi
   /usr/bin/osascript - "$1" "$LOG" <<'OSA' >/dev/null 2>&1
 on run argv
   set msg to item 1 of argv
